@@ -69,8 +69,11 @@ async def read_ok(callback: CallbackQuery, state: FSMContext):
 
 
 async def get_roles_text():
-    msg = await bot.get_message(chat_id=CHANNEL_ID, message_id=ROLES_MESSAGE_ID)
-    return msg.text or msg.caption or ""
+    # в aiogram 3 нет get_message, используем историю чата
+    async for msg in bot.get_chat_history(chat_id=CHANNEL_ID, limit=50):
+        if msg.message_id == ROLES_MESSAGE_ID:
+            return msg.text or msg.caption or ""
+    return ""
 
 
 def normalize_role(s: str) -> str:
@@ -148,6 +151,10 @@ async def role_input(message: Message, state: FSMContext):
         text = await get_roles_text()
     except Exception as e:
         await message.answer(f"⚠️ Ошибка доступа к каналу: {e}")
+        return
+
+    if not text:
+        await message.answer("⚠️ Не удалось получить список ролей из канала. Проверьте, что бот админ.")
         return
 
     line, occupied = find_role(text, role)
