@@ -35,11 +35,10 @@ REAL_ADMIN_PASSWORD = "9022"
 
 TEMP_BAN_HOURS = 24
 HELPER_COOLDOWN_MINUTES = 5
-HELPER_AUTO_DELETE_SECONDS = 300  # 5 минут
+HELPER_AUTO_DELETE_SECONDS = 300
 
 CREATOR_ID = 6857297111
 FRIEND_ID = 8329980441
-ADMIN_IDS = {CREATOR_ID, FRIEND_ID}
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 # ===============================================
@@ -51,6 +50,8 @@ TEST_PAUSED = False
 TEST_START_TIME = None
 TEST_LOGS = []
 HELPER_ENABLED = True
+
+CREATOR_IDS = {CREATOR_ID, FRIEND_ID}
 
 VALID_ROLES = {
     "астро", "шелли", "ви", "спраут", "пеббл", "бобетт", "горди", "бэсси",
@@ -71,16 +72,10 @@ TUNE_ROLES = ["поппи", "бокстен", "шримпо", "тудлс", "т�
 LORE_ROLES = ["денди", "дайл", "десса", "диода", "артур", "делайла", "деван",
               "остин", "сэм", "вероника", "шанон"]
 
-DISABLED_TEXT = (
-    "🚧 <b>Бот на паузе</b>\n━━━━━━━━━━━━━━━━━━\n\n"
-    "Мы скоро вернёмся! 😉\n"
-    f"🔗 {INFO_URL}"
-)
-BANNED_TEXT = (
-    "🚫 <b>Вы заблокированы</b>\n━━━━━━━━━━━━━━━━━━\n\n"
-    "Вы больше не сможете использовать бота.\n"
-    "Вся переписка удалена, роль снята. 🥀"
-)
+DISABLED_TEXT = f"🚧 <b>Бот на паузе</b>\n━━━━━━━━━━━━━━━━━━\n\nМы скоро вернёмся! 😉\n🔗 {INFO_URL}"
+BANNED_TEXT = ("🚫 <b>Вы заблокированы</b>\n━━━━━━━━━━━━━━━━━━\n\n"
+               "Вы больше не сможете использовать бота.\n"
+               "Вся переписка удалена, роль снята. 🥀")
 FAKE_TEXT = "😈 Извините, похоже что вас обломали."
 TEST_PAUSED_TEXT = "⏳ Тест-режим на паузе. Попробуйте позже."
 
@@ -113,6 +108,8 @@ class Form(StatesGroup):
     waiting_chat_message = State()
     waiting_allow_chat_id = State()
     waiting_allow_role_id = State()
+    waiting_make_admin_id = State()
+    waiting_remove_admin_id = State()
 
 
 bot = Bot(token=BOT_TOKEN)
@@ -130,8 +127,13 @@ async def log_to_group(text: str):
 async def log_user_message(message: Message):
     user = message.from_user
     text = message.text or message.caption or "(без текста)"
+    tag = ""
+    if is_creator(user.id):
+        tag = "👑 <b>Создатель</b>\n"
+    elif is_admin_db(user.id):
+        tag = "🛡 <b>Админ</b>\n"
     await log_to_group(
-        "📥 <b>Входящее</b>\n"
+        "📥 <b>Входящее</b>\n" + tag +
         f"👤 {user.full_name} (@{user.username or 'без_юзера'})\n"
         f"🆔 <code>{user.id}</code>\n"
         f"💬 {text}"
@@ -181,6 +183,7 @@ def init_db():
             cur.execute("CREATE TABLE IF NOT EXISTS helper_chat (uid BIGINT PRIMARY KEY, req_id INTEGER)")
             cur.execute("CREATE TABLE IF NOT EXISTS chat_blocked (uid BIGINT PRIMARY KEY)")
             cur.execute("CREATE TABLE IF NOT EXISTS role_change_allowed (uid BIGINT PRIMARY KEY)")
+            cur.execute("CREATE TABLE IF NOT EXISTS admins (uid BIGINT PRIMARY KEY)")
             cur.execute("SELECT COUNT(*) FROM occupied")
             if cur.fetchone()[0] == 0:
                 for r in DEFAULT_OCCUPIED:
@@ -526,6 +529,42 @@ def db_is_role_change_allowed(uid):
             return ok
 
 
+def db_add_admin(uid):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO admins (uid) VALUES (%s) ON CONFLICT DO NOTHING", (uid,))
+        conn.commit()
+
+
+def db_remove_admin(uid):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM admins WHERE uid = %s", (uid,))
+        conn.commit()
+
+
+def db_get_admins():
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT uid FROM admins")
+            return [row[0] for row in cur.fetchall()]
+
+
+def is_creator(uid: int) -> bool:
+    return uid in CREATOR_IDS
+
+
+def is_admin_db(uid: int) -> bool:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM admins WHERE uid = %s", (uid,))
+            return bool(cur.fetchone())
+
+
+def is_admin(uid: int) -> bool:
+    return is_creator(uid) or is_admin_db(uid)
+
+
 # ---------- УТИЛИТЫ ----------
 def normalize_role(s: str) -> str:
     return re.sub(r"\s+", " ", s.lower().strip())
@@ -533,10 +572,6 @@ def normalize_role(s: str) -> str:
 
 def role_key(role: str) -> str:
     return normalize_role(role).replace("тв.", "тв").replace("тв ", "тв").strip()
-
-
-def is_admin(uid: int) -> bool:
-    return uid in ADMIN_IDS
 
 
 def greeting(uid: int, first_name: str) -> str:
@@ -559,7 +594,6 @@ def log_action(text: str):
         del TEST_LOGS[:-200]
 
 
-# ---------- КЛАВИАТУРЫ ----------
 def kb_rules():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📖 Прочитать правила", url=RULES_URL)],
@@ -598,41 +632,57 @@ def kb_fake_admin():
 
 
 def kb_real_admin():
-    status = "⏸ Выключить бота" if BOT_ENABLED else "▶️ Включить бота"
-    test = "🧪 Тест: ВКЛ" if TEST_MODE else "🧪 Тест: ВЫКЛ"
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📋 Занятые роли", callback_data="adm_list"),
-         InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
-        [InlineKeyboardButton(text="➕ Занять роль", callback_data="adm_take"),
-         InlineKeyboardButton(text="➖ Освободить роль", callback_data="adm_free")],
-        [InlineKeyboardButton(text="🧹 Сбросить все", callback_data="adm_reset"),
-         InlineKeyboardButton(text="👥 Пользователи", callback_data="adm_users")],
-        [InlineKeyboardButton(text="🚫 Бан навсегда", callback_data="adm_ban"),
-         InlineKeyboardButton(text="⏳ Врем. бан", callback_data="adm_temp_ban")],
-        [InlineKeyboardButton(text="✅ Разбанить", callback_data="adm_unban"),
-         InlineKeyboardButton(text="📜 Бан-лист", callback_data="adm_banlist")],
-        [InlineKeyboardButton(text="🔍 Найти", callback_data="adm_find"),
-         InlineKeyboardButton(text="🎭 Выдать роль", callback_data="adm_giverole")],
-        [InlineKeyboardButton(text="📝 Рассылка", callback_data="adm_broadcast"),
-         InlineKeyboardButton(text="📜 Логи", callback_data="adm_logs")],
-        [InlineKeyboardButton(text="📤 Экспорт", callback_data="adm_export"),
-         InlineKeyboardButton(text="📥 Импорт", callback_data="adm_import")],
-        [InlineKeyboardButton(text="➕ Добавить роль", callback_data="adm_addrole"),
-         InlineKeyboardButton(text="➖ Удалить роль", callback_data="adm_delrole")],
-        [InlineKeyboardButton(text="🧪 Тест-панель", callback_data="adm_testpanel"),
-         InlineKeyboardButton(text=status, callback_data="adm_toggle")],
-        [InlineKeyboardButton(text="🚫 Бан по @username", callback_data="adm_ban_un"),
-         InlineKeyboardButton(text="✅ Разбан по @username", callback_data="adm_unban_un")],
-        [InlineKeyboardButton(text="📊 Топ ролей", callback_data="adm_toppop"),
-         InlineKeyboardButton(text="🌐 Онлайн", callback_data="adm_online")],
-        [InlineKeyboardButton(text="📈 История", callback_data="adm_history"),
-         InlineKeyboardButton(text="🧽 Снять роль", callback_data="adm_clear_role")],
-        [InlineKeyboardButton(text="🎭 Кто взял роль", callback_data="adm_who"),
-         InlineKeyboardButton(text="🧹 Очистить логи", callback_data="adm_clearlogs")],
-        [InlineKeyboardButton(text="✅ Разрешить чат", callback_data="adm_allow_chat"),
-         InlineKeyboardButton(text="🎭 Разрешить смену", callback_data="adm_allow_role")],
-        [InlineKeyboardButton(text=test, callback_data="adm_test_toggle")]
-    ])
+    if is_creator(callback.from_user.id):
+        rows = [
+            [InlineKeyboardButton(text="📋 Занятые роли", callback_data="adm_list"),
+             InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
+            [InlineKeyboardButton(text="➕ Занять роль", callback_data="adm_take"),
+             InlineKeyboardButton(text="➖ Освободить роль", callback_data="adm_free")],
+            [InlineKeyboardButton(text="🧹 Сбросить все", callback_data="adm_reset"),
+             InlineKeyboardButton(text="👥 Пользователи", callback_data="adm_users")],
+            [InlineKeyboardButton(text="🚫 Бан навсегда", callback_data="adm_ban"),
+             InlineKeyboardButton(text="⏳ Врем. бан", callback_data="adm_temp_ban")],
+            [InlineKeyboardButton(text="✅ Разбанить", callback_data="adm_unban"),
+             InlineKeyboardButton(text="📜 Бан-лист", callback_data="adm_banlist")],
+            [InlineKeyboardButton(text="🔍 Найти", callback_data="adm_find"),
+             InlineKeyboardButton(text="🎭 Выдать роль", callback_data="adm_giverole")],
+            [InlineKeyboardButton(text="📝 Рассылка", callback_data="adm_broadcast"),
+             InlineKeyboardButton(text="📜 Логи", callback_data="adm_logs")],
+            [InlineKeyboardButton(text="📤 Экспорт", callback_data="adm_export"),
+             InlineKeyboardButton(text="📥 Импорт", callback_data="adm_import")],
+            [InlineKeyboardButton(text="➕ Добавить роль", callback_data="adm_addrole"),
+             InlineKeyboardButton(text="➖ Удалить роль", callback_data="adm_delrole")],
+            [InlineKeyboardButton(text="🧪 Тест-панель", callback_data="adm_testpanel"),
+             InlineKeyboardButton(text="⏸ Выключить бота" if BOT_ENABLED else "▶️ Включить бота", callback_data="adm_toggle")],
+            [InlineKeyboardButton(text="🚫 Бан по @username", callback_data="adm_ban_un"),
+             InlineKeyboardButton(text="✅ Разбан по @username", callback_data="adm_unban_un")],
+            [InlineKeyboardButton(text="📊 Топ ролей", callback_data="adm_toppop"),
+             InlineKeyboardButton(text="🌐 Онлайн", callback_data="adm_online")],
+            [InlineKeyboardButton(text="📈 История", callback_data="adm_history"),
+             InlineKeyboardButton(text="🧽 Снять роль", callback_data="adm_clear_role")],
+            [InlineKeyboardButton(text="🎭 Кто взял роль", callback_data="adm_who"),
+             InlineKeyboardButton(text="🧹 Очистить логи", callback_data="adm_clearlogs")],
+            [InlineKeyboardButton(text="✅ Разрешить чат", callback_data="adm_allow_chat"),
+             InlineKeyboardButton(text="🎭 Разрешить смену", callback_data="adm_allow_role")],
+            [InlineKeyboardButton(text="🛡 Назначить админа", callback_data="adm_make_admin"),
+             InlineKeyboardButton(text="❌ Снять админа", callback_data="adm_remove_admin")],
+            [InlineKeyboardButton(text="📜 Логи в ЛС", callback_data="adm_logs_ls")],
+            [InlineKeyboardButton(text="🧪 Тест: ВКЛ" if TEST_MODE else "🧪 Тест: ВЫКЛ", callback_data="adm_test_toggle")]
+        ]
+    else:
+        rows = [
+            [InlineKeyboardButton(text="📋 Занятые роли", callback_data="adm_list"),
+             InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
+            [InlineKeyboardButton(text="👥 Пользователи", callback_data="adm_users"),
+             InlineKeyboardButton(text="🔍 Найти", callback_data="adm_find")],
+            [InlineKeyboardButton(text="📜 Логи", callback_data="adm_logs"),
+             InlineKeyboardButton(text="🌐 Онлайн", callback_data="adm_online")],
+            [InlineKeyboardButton(text="📊 Топ ролей", callback_data="adm_toppop"),
+             InlineKeyboardButton(text="📈 История", callback_data="adm_history")],
+            [InlineKeyboardButton(text="🎭 Кто взял роль", callback_data="adm_who"),
+             InlineKeyboardButton(text="🧹 Очистить логи", callback_data="adm_clearlogs")],
+        ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def kb_test_panel():
@@ -896,7 +946,7 @@ async def finalize_role(target_message: Message, state: FSMContext, user):
     await state.clear()
 
 
-# ---------- ЧАТ С АДМИНОМ (с автоудалением через 5 минут) ----------
+# ---------- ЧАТ С АДМИНОМ ----------
 @dp.callback_query(F.data == "contact_admin")
 async def cb_contact_admin(callback: CallbackQuery, state: FSMContext):
     if db_is_banned(callback.from_user.id):
@@ -933,7 +983,8 @@ async def helper_text_input(message: Message, state: FSMContext):
     req_id = db_create_helper_request(uid, message.from_user.full_name, message.from_user.username or "", text)
     if not is_admin(uid): db_set_helper_cooldown(uid)
     db_set_chat(uid, req_id)
-    db_block_chat(uid)
+    if not is_creator(uid):
+        db_block_chat(uid)
     log_action(f"обращение #{req_id} от {message.from_user.full_name}")
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -964,7 +1015,8 @@ async def helper_text_input(message: Message, state: FSMContext):
         "Админ ответит сюда. Через 5 минут переписка удалится, и писать снова можно будет только после разрешения админа. 👇"
     )
     await log_bot_message(uid, "Обращение отправлено")
-    asyncio.create_task(auto_delete_chat(uid, [reply_msg.message_id, sent.message_id]))
+    if not is_creator(uid):
+        asyncio.create_task(auto_delete_chat(uid, [reply_msg.message_id, sent.message_id]))
     await state.clear()
 
 
@@ -975,11 +1027,12 @@ async def auto_delete_chat(uid: int, message_ids: list):
             await bot.delete_message(chat_id=uid, message_id=mid)
         except Exception:
             pass
-    db_block_chat(uid)
-    try:
-        await bot.send_message(uid, "🕒 Переписка удалена. Чтобы написать снова — попроси админа разрешить чат.")
-    except Exception:
-        pass
+    if not is_creator(uid):
+        db_block_chat(uid)
+        try:
+            await bot.send_message(uid, "🕒 Переписка удалена. Чтобы написать снова — попроси админа разрешить чат.")
+        except Exception:
+            pass
 
 
 # ---------- КНОПКИ В ГРУППЕ ПОДДЕРЖКИ ----------
@@ -1051,7 +1104,8 @@ async def cb_profile_request(callback: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("ban_req_"))
 async def cb_ban_request(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id):
+        await callback.answer("Только для создателей.", show_alert=True); return
     req_id = int(callback.data.split("_")[2])
     req = db_get_helper_request(req_id)
     if not req: await callback.answer("Не найдено.", show_alert=True); return
@@ -1066,7 +1120,7 @@ async def cb_ban_request(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(Form.waiting_ban_duration)
 async def ban_duration_input(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id): return
+    if not is_creator(message.from_user.id): return
     data = await state.get_data(); uid = data.get("ban_uid"); req_id = data.get("req_id")
     arg = message.text.strip().lower()
     if arg in ("навсегда", "forever", "0"):
@@ -1195,20 +1249,17 @@ async def real_admin_password(message: Message, state: FSMContext):
     await message.answer(
         "🛠 <b>Админ-панель</b>\n━━━━━━━━━━━━━━━━━━\nВыбери действие:",
         reply_markup=kb_real_admin(), parse_mode="HTML"
-    )
-
-
-# ---------- ТЕСТ-ПАНЕЛЬ ----------
+    )# ---------- ТЕСТ-ПАНЕЛЬ ----------
 @dp.callback_query(F.data == "adm_testpanel")
 async def adm_testpanel(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.edit_reply_markup(reply_markup=kb_test_panel()); await callback.answer()
 
 
 @dp.callback_query(F.data == "test_on")
 async def test_on(callback: CallbackQuery):
     global TEST_MODE, TEST_START_TIME
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     if not TEST_MODE:
         db_save_snapshot(); TEST_MODE = True; TEST_START_TIME = datetime.now()
     await callback.answer("Тест включён. Снимок сохранён.", show_alert=True)
@@ -1217,7 +1268,7 @@ async def test_on(callback: CallbackQuery):
 @dp.callback_query(F.data == "test_off")
 async def test_off(callback: CallbackQuery):
     global TEST_MODE, TEST_PAUSED, TEST_START_TIME
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     if TEST_MODE:
         db_restore_snapshot(); TEST_MODE = False; TEST_PAUSED = False; TEST_START_TIME = None
     await callback.answer("Тест выключен. Данные восстановлены.", show_alert=True)
@@ -1226,20 +1277,20 @@ async def test_off(callback: CallbackQuery):
 @dp.callback_query(F.data == "test_pause")
 async def test_pause(callback: CallbackQuery):
     global TEST_PAUSED
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     TEST_PAUSED = True; await callback.answer("Пауза.", show_alert=True)
 
 
 @dp.callback_query(F.data == "test_resume")
 async def test_resume(callback: CallbackQuery):
     global TEST_PAUSED
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     TEST_PAUSED = False; await callback.answer("Продолжено.", show_alert=True)
 
 
 @dp.callback_query(F.data == "test_random_self")
 async def test_random_self(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     r = pick_random_free()
     if not r: await callback.answer("Все заняты.", show_alert=True); return
     key = role_key(r); await state.update_data(chosen_role=r, chosen_key=key)
@@ -1248,7 +1299,7 @@ async def test_random_self(callback: CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "test_reset")
 async def test_reset(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM roles")
@@ -1261,7 +1312,7 @@ async def test_reset(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "test_status")
 async def test_status(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     elapsed = str(datetime.now() - TEST_START_TIME).split(".")[0] if TEST_START_TIME else "—"
     await callback.message.answer(
         f"📊 <b>Тест-режим</b>: {'ВКЛ' if TEST_MODE else 'ВЫКЛ'}\n"
@@ -1276,7 +1327,7 @@ async def test_status(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "test_logs")
 async def test_logs(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     if not TEST_LOGS: await callback.message.answer("📜 Тест-логов нет.")
     else: await callback.message.answer("📜 <b>Тест-логи</b>\n" + "\n".join(TEST_LOGS[-30:]), parse_mode="HTML")
     await callback.answer()
@@ -1285,7 +1336,7 @@ async def test_logs(callback: CallbackQuery):
 @dp.callback_query(F.data == "adm_test_toggle")
 async def adm_test_toggle(callback: CallbackQuery):
     global TEST_MODE
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     if not TEST_MODE:
         db_save_snapshot(); TEST_MODE = True
     else:
@@ -1296,13 +1347,13 @@ async def adm_test_toggle(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "test_resnapshot")
 async def test_resnapshot(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     db_save_snapshot(); await callback.answer("Снимок обновлён.", show_alert=True)
 
 
 @dp.callback_query(F.data == "test_mass_clear")
 async def test_mass_clear(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM roles")
@@ -1315,7 +1366,7 @@ async def test_mass_clear(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "test_mass_give")
 async def test_mass_give(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     free = [r for r in VALID_ROLES if r not in db_get_occupied()]
     for u in db_get_all_users():
         uid = u["uid"]
@@ -1328,7 +1379,7 @@ async def test_mass_give(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "test_cleardata")
 async def test_cleardata(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     TEST_LOGS.clear(); await callback.answer("Тест-логи очищены.", show_alert=True)
 
 
@@ -1365,12 +1416,13 @@ async def adm_users(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "adm_ban")
 async def adm_ban(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("🚫 Введи ID:"); await state.set_state(Form.waiting_ban_id); await callback.answer()
 
 
 @dp.message(Form.waiting_ban_id)
 async def ban_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     try: uid = int(message.text.strip())
     except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
     db_ban(uid); old = db_remove_user_role(uid)
@@ -1383,12 +1435,13 @@ async def ban_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_temp_ban")
 async def adm_temp_ban(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("⏳ Введи ID:"); await state.set_state(Form.waiting_temp_ban_id); await callback.answer()
 
 
 @dp.message(Form.waiting_temp_ban_id)
 async def temp_ban_id_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     try: uid = int(message.text.strip())
     except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
     await state.update_data(ban_id=uid)
@@ -1398,6 +1451,7 @@ async def temp_ban_id_input(message: Message, state: FSMContext):
 
 @dp.message(Form.waiting_temp_ban_hours)
 async def temp_ban_hours_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     try: hours = int(message.text.strip())
     except ValueError: hours = TEMP_BAN_HOURS
     data = await state.get_data(); uid = data.get("ban_id")
@@ -1408,12 +1462,13 @@ async def temp_ban_hours_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_unban")
 async def adm_unban(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("✅ Введи ID:"); await state.set_state(Form.waiting_unban_id); await callback.answer()
 
 
 @dp.message(Form.waiting_unban_id)
 async def unban_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     try: uid = int(message.text.strip())
     except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
     db_unban(uid); await message.answer("✅ Разбанен."); await state.clear()
@@ -1439,6 +1494,7 @@ async def adm_find(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(Form.waiting_find)
 async def find_input(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id): return
     q = message.text.strip().lstrip("@").lower(); u = db_find_user(q)
     if not u: await message.answer("❌ Не найден.")
     else:
@@ -1453,12 +1509,13 @@ async def find_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_giverole")
 async def adm_giverole(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("🎭 Введи ID:"); await state.set_state(Form.waiting_give_role_id); await callback.answer()
 
 
 @dp.message(Form.waiting_give_role_id)
 async def give_role_id_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     try: uid = int(message.text.strip())
     except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
     await state.update_data(target_id=uid); await message.answer("✍️ Напиши роль:")
@@ -1467,6 +1524,7 @@ async def give_role_id_input(message: Message, state: FSMContext):
 
 @dp.message(Form.waiting_give_role_name)
 async def give_role_name_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     data = await state.get_data(); uid = data.get("target_id")
     role = message.text.strip(); key = role_key(role)
     if key.replace("тв", "").strip() not in VALID_ROLES:
@@ -1479,12 +1537,13 @@ async def give_role_name_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_broadcast")
 async def adm_broadcast(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("📝 Текст рассылки:"); await state.set_state(Form.waiting_broadcast); await callback.answer()
 
 
 @dp.message(Form.waiting_broadcast)
 async def broadcast_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     sent = 0
     for u in db_get_all_users():
         if db_is_banned(u["uid"]): continue
@@ -1505,13 +1564,13 @@ async def adm_logs(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "adm_clearlogs")
 async def adm_clearlogs(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     db_clear_logs(); await callback.answer("Логи очищены.", show_alert=True)
 
 
 @dp.callback_query(F.data == "adm_export")
 async def adm_export(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     occ = list(db_get_occupied()); users = db_get_all_users(); banned, temp = db_get_banlist()
     data = {"occupied": occ, "users": [dict(u) for u in users], "banned": banned,
             "temp": [(u, until.isoformat()) for u, until in temp]}
@@ -1522,13 +1581,13 @@ async def adm_export(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "adm_import")
 async def adm_import(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("📥 Отправь JSON-файл как документ."); await callback.answer()
 
 
 @dp.message(F.document)
 async def import_file(message: Message):
-    if not is_admin(message.from_user.id): return
+    if not is_creator(message.from_user.id): return
     try:
         file = await bot.get_file(message.document.file_id)
         data = json.loads((await bot.download_file(file.file_path)).read().decode("utf-8"))
@@ -1547,24 +1606,26 @@ async def import_file(message: Message):
 
 @dp.callback_query(F.data == "adm_addrole")
 async def adm_addrole(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("➕ Введи новую роль:"); await state.set_state(Form.waiting_add_role); await callback.answer()
 
 
 @dp.message(Form.waiting_add_role)
 async def addrole_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     role = message.text.strip().lower(); VALID_ROLES.add(role)
     await message.answer(f"✅ Роль <b>{role}</b> добавлена.", parse_mode="HTML"); await state.clear()
 
 
 @dp.callback_query(F.data == "adm_delrole")
 async def adm_delrole(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("➖ Введи роль:"); await state.set_state(Form.waiting_del_role); await callback.answer()
 
 
 @dp.message(Form.waiting_del_role)
 async def delrole_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     role = message.text.strip().lower()
     if role in VALID_ROLES:
         VALID_ROLES.discard(role); await message.answer(f"✅ Роль <b>{role}</b> удалена.", parse_mode="HTML")
@@ -1575,7 +1636,7 @@ async def delrole_input(message: Message, state: FSMContext):
 @dp.callback_query(F.data == "adm_toggle")
 async def adm_toggle(callback: CallbackQuery):
     global BOT_ENABLED
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     BOT_ENABLED = not BOT_ENABLED
     await callback.message.edit_reply_markup(reply_markup=kb_real_admin())
     await callback.answer(f"Бот {'включён' if BOT_ENABLED else 'выключен'}", show_alert=True)
@@ -1583,12 +1644,13 @@ async def adm_toggle(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "adm_ban_un")
 async def adm_ban_un(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("🚫 Введи @username:"); await state.set_state(Form.waiting_ban_username); await callback.answer()
 
 
 @dp.message(Form.waiting_ban_username)
 async def ban_un_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     q = message.text.strip().lstrip("@").lower(); u = db_find_user(q)
     if not u: await message.answer("❌ Пользователь не найден.")
     else:
@@ -1602,12 +1664,13 @@ async def ban_un_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_unban_un")
 async def adm_unban_un(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("✅ Введи @username:"); await state.set_state(Form.waiting_unban_username); await callback.answer()
 
 
 @dp.message(Form.waiting_unban_username)
 async def unban_un_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     q = message.text.strip().lstrip("@").lower(); u = db_find_user(q)
     if not u: await message.answer("❌ Пользователь не найден.")
     else: db_unban(u["uid"]); await message.answer("✅ Разбанен.")
@@ -1645,6 +1708,7 @@ async def adm_history(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(Form.waiting_history_id)
 async def history_input(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id): return
     try: uid = int(message.text.strip())
     except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
     hist = db_get_history(uid)
@@ -1655,12 +1719,13 @@ async def history_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_clear_role")
 async def adm_clear_role(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("🧽 Введи ID игрока:"); await state.set_state(Form.waiting_clear_role_id); await callback.answer()
 
 
 @dp.message(Form.waiting_clear_role_id)
 async def clear_role_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     try: uid = int(message.text.strip())
     except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
     old = db_remove_user_role(uid)
@@ -1677,6 +1742,7 @@ async def adm_who(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(Form.waiting_who)
 async def who_input(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id): return
     role = role_key(message.text.strip())
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -1693,13 +1759,14 @@ async def who_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_allow_chat")
 async def adm_allow_chat(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("✅ Введи ID игрока, которому разрешить чат:")
     await state.set_state(Form.waiting_allow_chat_id); await callback.answer()
 
 
 @dp.message(Form.waiting_allow_chat_id)
 async def allow_chat_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     try: uid = int(message.text.strip())
     except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
     db_unblock_chat(uid)
@@ -1709,17 +1776,56 @@ async def allow_chat_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_allow_role")
 async def adm_allow_role(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id): return
+    if not is_creator(callback.from_user.id): return
     await callback.message.answer("🎭 Введи ID игрока, которому разрешить смену роли:")
     await state.set_state(Form.waiting_allow_role_id); await callback.answer()
 
 
 @dp.message(Form.waiting_allow_role_id)
 async def allow_role_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
     try: uid = int(message.text.strip())
     except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
     db_allow_role_change(uid)
     await message.answer(f"✅ Игроку <code>{uid}</code> разрешена смена роли.", parse_mode="HTML")
+    await state.clear()
+
+
+# ---------- НАЗНАЧЕНИЕ АДМИНОВ ----------
+@dp.callback_query(F.data == "adm_make_admin")
+async def adm_make_admin(callback: CallbackQuery, state: FSMContext):
+    if not is_creator(callback.from_user.id): return
+    await callback.message.answer("🛡 Введи ID пользователя, которого сделать админом:")
+    await state.set_state(Form.waiting_make_admin_id); await callback.answer()
+
+
+@dp.message(Form.waiting_make_admin_id)
+async def make_admin_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
+    try: uid = int(message.text.strip())
+    except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
+    db_add_admin(uid)
+    await message.answer(f"🛡 Пользователь <code>{uid}</code> теперь админ (урезанный доступ).", parse_mode="HTML")
+    try:
+        await bot.send_message(uid, "🛡 Вам выдан доступ к админ-панели (ограниченный).")
+    except Exception: pass
+    await state.clear()
+
+
+@dp.callback_query(F.data == "adm_remove_admin")
+async def adm_remove_admin(callback: CallbackQuery, state: FSMContext):
+    if not is_creator(callback.from_user.id): return
+    await callback.message.answer("❌ Введи ID админа для снятия:")
+    await state.set_state(Form.waiting_remove_admin_id); await callback.answer()
+
+
+@dp.message(Form.waiting_remove_admin_id)
+async def remove_admin_input(message: Message, state: FSMContext):
+    if not is_creator(message.from_user.id): return
+    try: uid = int(message.text.strip())
+    except ValueError: await message.answer("❌ ID должен быть числом."); await state.clear(); return
+    db_remove_admin(uid)
+    await message.answer(f"❌ Пользователь <code>{uid}</code> больше не админ.", parse_mode="HTML")
     await state.clear()
 
 
@@ -1735,16 +1841,16 @@ async def dot_command(message: Message, state: FSMContext):
         occ = db_get_occupied(); lines = "\n".join(f"• {r}" for r in sorted(occ)) or "пусто"
         await message.answer(f"📋 <b>Занятые роли ({len(occ)})</b>\n{lines}", parse_mode="HTML"); return
 
-    if cmd == "занять" and arg:
+    if cmd == "занять" and arg and is_creator(message.from_user.id):
         key = role_key(arg)
         if key.replace("тв", "").strip() not in VALID_ROLES: await message.answer("❌ Такой роли нет."); return
         db_add_occupied(key); await message.answer(f"✅ Роль <b>{arg}</b> занята.", parse_mode="HTML"); return
 
-    if cmd == "освободить" and arg:
+    if cmd == "освободить" and arg and is_creator(message.from_user.id):
         key = role_key(arg); db_remove_occupied(key)
         await message.answer(f"✅ Роль <b>{arg}</b> освобождена.", parse_mode="HTML"); return
 
-    if cmd == "сброс":
+    if cmd == "сброс" and is_creator(message.from_user.id):
         with get_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM occupied")
@@ -1762,7 +1868,7 @@ async def dot_command(message: Message, state: FSMContext):
             f"🧪 Тест: <b>{'вкл' if TEST_MODE else 'выкл'}</b>", parse_mode="HTML"
         ); return
 
-    if cmd == "бан" and arg:
+    if cmd == "бан" and arg and is_creator(message.from_user.id):
         if arg.startswith("@"):
             u = db_find_user(arg[1:])
             if not u: await message.answer("❌ Не найден."); return
@@ -1777,7 +1883,7 @@ async def dot_command(message: Message, state: FSMContext):
         except Exception: pass
         return
 
-    if cmd == "разбан" and arg:
+    if cmd == "разбан" and arg and is_creator(message.from_user.id):
         if arg.startswith("@"):
             u = db_find_user(arg[1:])
             if not u: await message.answer("❌ Не найден."); return
@@ -1787,27 +1893,27 @@ async def dot_command(message: Message, state: FSMContext):
             except ValueError: await message.answer("❌ Укажи ID или @username."); return
         db_unban(uid); await message.answer("✅ Разбанен."); return
 
-    if cmd == "выключить бота":
+    if cmd == "выключить бота" and is_creator(message.from_user.id):
         BOT_ENABLED = False; await message.answer("⏸ Бот выключен."); return
 
-    if cmd == "включить бота":
+    if cmd == "включить бота" and is_creator(message.from_user.id):
         BOT_ENABLED = True; await message.answer("▶️ Бот включён."); return
 
-    if cmd == "тест вкл":
+    if cmd == "тест вкл" and is_creator(message.from_user.id):
         if not TEST_MODE: db_save_snapshot(); TEST_MODE = True; TEST_START_TIME = datetime.now()
         await message.answer("🧪 Тест включён."); return
 
-    if cmd == "тест выкл":
+    if cmd == "тест выкл" and is_creator(message.from_user.id):
         if TEST_MODE: db_restore_snapshot(); TEST_MODE = False; TEST_PAUSED = False; TEST_START_TIME = None
         await message.answer("🧪 Тест выключен."); return
 
-    if cmd == "тест пауза":
+    if cmd == "тест пауза" and is_creator(message.from_user.id):
         TEST_PAUSED = True; await message.answer("⏸ Пауза."); return
 
-    if cmd == "тест продолжить":
+    if cmd == "тест продолжить" and is_creator(message.from_user.id):
         TEST_PAUSED = False; await message.answer("▶️ Продолжено."); return
 
-    if cmd == "тест статус":
+    if cmd == "тест статус" and is_creator(message.from_user.id):
         elapsed = str(datetime.now() - TEST_START_TIME).split(".")[0] if TEST_START_TIME else "—"
         await message.answer(
             f"📊 <b>Тест-режим</b>: {'ВКЛ' if TEST_MODE else 'ВЫКЛ'}\n⏸ Пауза: {'да' if TEST_PAUSED else 'нет'}\n"
@@ -1815,13 +1921,13 @@ async def dot_command(message: Message, state: FSMContext):
             parse_mode="HTML"
         ); return
 
-    if cmd == "тест случайная":
+    if cmd == "тест случайная" and is_creator(message.from_user.id):
         r = pick_random_free()
         if not r: await message.answer("Все роли заняты."); return
         key = role_key(r); await state.update_data(chosen_role=r, chosen_key=key)
         await finalize_role(message, state, message.from_user); return
 
-    await message.answer("❓ Неизвестная команда.")
+    await message.answer("❓ Неизвестная команда или нет прав.")
 
 
 # ---------- FLASK ----------
