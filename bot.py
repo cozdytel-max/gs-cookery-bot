@@ -8,7 +8,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from datetime import datetime, timedelta
 from flask import Flask
-from aiogram import Bot, Dispatcher, F
+from aiogram import Bot, Dispatcher, F, BaseMiddleware
 from aiogram.filters import Command
 from aiogram.types import (
     Message, CallbackQuery, FSInputFile,
@@ -35,7 +35,7 @@ REAL_ADMIN_PASSWORD = "9022"
 
 TEMP_BAN_HOURS = 24
 HELPER_COOLDOWN_MINUTES = 5
-HELPER_AUTO_DELETE_SECONDS = 300
+LINK_AUTO_DELETE_SECONDS = 15
 
 CREATOR_ID = 6857297111
 FRIEND_ID = 8329980441
@@ -105,7 +105,6 @@ class Form(StatesGroup):
     waiting_helper_text = State()
     waiting_admin_answer = State()
     waiting_ban_duration = State()
-    waiting_chat_message = State()
     waiting_allow_chat_id = State()
     waiting_allow_role_id = State()
     waiting_make_admin_id = State()
@@ -116,28 +115,12 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
 
-# ---------- ЛОГИ В ГРУППУ ----------
+# ---------- ЛОГИ ----------
 async def log_to_group(text: str):
     try:
         await bot.send_message(LOG_CHAT_ID, text, parse_mode="HTML")
     except Exception:
         pass
-
-
-async def log_user_message(message: Message):
-    user = message.from_user
-    text = message.text or message.caption or "(без текста)"
-    tag = ""
-    if is_creator(user.id):
-        tag = "👑 <b>Создатель</b>\n"
-    elif is_admin_db(user.id):
-        tag = "🛡 <b>Админ</b>\n"
-    await log_to_group(
-        "📥 <b>Входящее</b>\n" + tag +
-        f"👤 {user.full_name} (@{user.username or 'без_юзера'})\n"
-        f"🆔 <code>{user.id}</code>\n"
-        f"💬 {text}"
-    )
 
 
 async def log_bot_message(user_id: int, text: str):
@@ -148,7 +131,7 @@ async def log_bot_message(user_id: int, text: str):
     )
 
 
-# ---------- БАЗА ДАННЫХ ----------
+# ---------- БАЗА ----------
 def get_conn():
     return psycopg2.connect(DATABASE_URL, sslmode="require")
 
@@ -543,13 +526,6 @@ def db_remove_admin(uid):
         conn.commit()
 
 
-def db_get_admins():
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT uid FROM admins")
-            return [row[0] for row in cur.fetchall()]
-
-
 def is_creator(uid: int) -> bool:
     return uid in CREATOR_IDS
 
@@ -563,6 +539,30 @@ def is_admin_db(uid: int) -> bool:
 
 def is_admin(uid: int) -> bool:
     return is_creator(uid) or is_admin_db(uid)
+
+
+# ---------- MIDDLEWARE ----------
+class LogMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        if isinstance(event, Message):
+            user = event.from_user
+            if user:
+                content = event.text or event.caption or "(медиа/стикер)"
+                tag = ""
+                if is_creator(user.id):
+                    tag = "👑 <b>Создатель</b>\n"
+                elif is_admin_db(user.id):
+                    tag = "🛡 <b>Админ</b>\n"
+                await log_to_group(
+                    "📥 <b>Входящее</b>\n" + tag +
+                    f"👤 {user.full_name} (@{user.username or 'без_юзера'})\n"
+                    f"🆔 <code>{user.id}</code>\n"
+                    f"💬 {content}"
+                )
+        return await handler(event, data)
+
+
+dp.message.middleware(LogMiddleware())
 
 
 # ---------- УТИЛИТЫ ----------
@@ -631,8 +631,8 @@ def kb_fake_admin():
     ])
 
 
-def kb_real_admin():
-    if is_creator(callback.from_user.id):
+def kb_real_admin_for(uid: int):
+    if is_creator(uid):
         rows = [
             [InlineKeyboardButton(text="📋 Занятые роли", callback_data="adm_list"),
              InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
@@ -666,7 +666,6 @@ def kb_real_admin():
              InlineKeyboardButton(text="🎭 Разрешить смену", callback_data="adm_allow_role")],
             [InlineKeyboardButton(text="🛡 Назначить админа", callback_data="adm_make_admin"),
              InlineKeyboardButton(text="❌ Снять админа", callback_data="adm_remove_admin")],
-            [InlineKeyboardButton(text="📜 Логи в ЛС", callback_data="adm_logs_ls")],
             [InlineKeyboardButton(text="🧪 Тест: ВКЛ" if TEST_MODE else "🧪 Тест: ВЫКЛ", callback_data="adm_test_toggle")]
         ]
     else:
@@ -715,7 +714,6 @@ async def check_subscription(uid: int) -> bool:
 @dp.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
-    await log_user_message(message)
     user = message.from_user
     if db_is_banned(user.id):
         await message.answer(BANNED_TEXT, parse_mode="HTML")
@@ -877,7 +875,6 @@ async def pick_role(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(Form.waiting_role)
 async def role_input(message: Message, state: FSMContext):
-    await log_user_message(message)
     if db_is_banned(message.from_user.id):
         await message.answer(BANNED_TEXT, parse_mode="HTML"); return
     if db_get_user_role(message.from_user.id) and not is_admin(message.from_user.id) and not db_is_role_change_allowed(message.from_user.id):
@@ -914,7 +911,6 @@ async def continue_role(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(Form.waiting_secret)
 async def secret_input(message: Message, state: FSMContext):
-    await log_user_message(message)
     if message.text.strip().lower() != SECRET_WORD:
         await message.answer("❌ Неверное кодовое слово.")
         log_action(f"неверное слово: {message.from_user.full_name}"); return
@@ -937,13 +933,28 @@ async def finalize_role(target_message: Message, state: FSMContext, user):
     )
     try: await bot.send_message(REPORT_CHAT_ID, report, parse_mode="HTML")
     except Exception as e: print("report error:", e)
-    msg = (
+    msg_text = (
         "🎉 <b>Роль закреплена!</b>\n━━━━━━━━━━━━━━━━━━\n\n"
         f"Роль <b>{role}</b> закреплена за тобой!\n\n👉 Переходи в наш флуд-чат:\n{FLOOD_URL}"
     )
-    await target_message.answer(msg, parse_mode="HTML")
-    await log_bot_message(user.id, msg)
+    sent = await target_message.answer(msg_text, parse_mode="HTML")
+    await log_bot_message(user.id, msg_text)
+    if not is_admin(user.id):
+        asyncio.create_task(auto_delete_after_link(user.id, sent.message_id))
     await state.clear()
+
+
+async def auto_delete_after_link(uid: int, message_id: int):
+    await asyncio.sleep(LINK_AUTO_DELETE_SECONDS)
+    try:
+        await bot.delete_message(chat_id=uid, message_id=message_id)
+    except Exception:
+        pass
+    db_block_chat(uid)
+    try:
+        await bot.send_message(uid, "🕒 Сообщение со ссылкой удалено. Чтобы писать снова — попроси админа разрешить чат.")
+    except Exception:
+        pass
 
 
 # ---------- ЧАТ С АДМИНОМ ----------
@@ -963,7 +974,6 @@ async def cb_contact_admin(callback: CallbackQuery, state: FSMContext):
     msg = (
         "📨 <b>Обращение в поддержку</b>\n━━━━━━━━━━━━━━━━━━\n\n"
         "Вы обратились в поддержку. На вашу просьбу отреагирует админ! Ожидайте…\n\n"
-        "⚠️ Переписка удалится через 5 минут.\n\n"
         "Напиши свой вопрос одним сообщением:"
     )
     await callback.message.answer(msg, parse_mode="HTML")
@@ -973,7 +983,6 @@ async def cb_contact_admin(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(Form.waiting_helper_text)
 async def helper_text_input(message: Message, state: FSMContext):
-    await log_user_message(message)
     uid = message.from_user.id
     if db_is_banned(uid):
         await message.answer(BANNED_TEXT, parse_mode="HTML"); await state.clear(); return
@@ -983,8 +992,6 @@ async def helper_text_input(message: Message, state: FSMContext):
     req_id = db_create_helper_request(uid, message.from_user.full_name, message.from_user.username or "", text)
     if not is_admin(uid): db_set_helper_cooldown(uid)
     db_set_chat(uid, req_id)
-    if not is_creator(uid):
-        db_block_chat(uid)
     log_action(f"обращение #{req_id} от {message.from_user.full_name}")
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -1012,27 +1019,10 @@ async def helper_text_input(message: Message, state: FSMContext):
 
     reply_msg = await message.answer(
         "📨 Ваше обращение отправлено!\n"
-        "Админ ответит сюда. Через 5 минут переписка удалится, и писать снова можно будет только после разрешения админа. 👇"
+        "Админ ответит сюда. 👇"
     )
     await log_bot_message(uid, "Обращение отправлено")
-    if not is_creator(uid):
-        asyncio.create_task(auto_delete_chat(uid, [reply_msg.message_id, sent.message_id]))
     await state.clear()
-
-
-async def auto_delete_chat(uid: int, message_ids: list):
-    await asyncio.sleep(HELPER_AUTO_DELETE_SECONDS)
-    for mid in message_ids:
-        try:
-            await bot.delete_message(chat_id=uid, message_id=mid)
-        except Exception:
-            pass
-    if not is_creator(uid):
-        db_block_chat(uid)
-        try:
-            await bot.send_message(uid, "🕒 Переписка удалена. Чтобы написать снова — попроси админа разрешить чат.")
-        except Exception:
-            pass
 
 
 # ---------- КНОПКИ В ГРУППЕ ПОДДЕРЖКИ ----------
@@ -1232,13 +1222,13 @@ async def adm_open(callback: CallbackQuery):
         await callback.answer(FAKE_TEXT, show_alert=True); return
     await callback.message.answer(
         "🛠 <b>Админ-панель</b>\n━━━━━━━━━━━━━━━━━━\nВыбери действие:",
-        reply_markup=kb_real_admin(), parse_mode="HTML"
+        reply_markup=kb_real_admin_for(callback.from_user.id), parse_mode="HTML"
     ); await callback.answer()
 
 
 @dp.callback_query(F.data == "adm_back")
 async def adm_back(callback: CallbackQuery):
-    await callback.message.edit_reply_markup(reply_markup=kb_real_admin()); await callback.answer()
+    await callback.message.edit_reply_markup(reply_markup=kb_real_admin_for(callback.from_user.id)); await callback.answer()
 
 
 @dp.message(Form.waiting_real_password)
@@ -1248,8 +1238,11 @@ async def real_admin_password(message: Message, state: FSMContext):
         await message.answer("❌ Неверный пароль."); return
     await message.answer(
         "🛠 <b>Админ-панель</b>\n━━━━━━━━━━━━━━━━━━\nВыбери действие:",
-        reply_markup=kb_real_admin(), parse_mode="HTML"
-    )# ---------- ТЕСТ-ПАНЕЛЬ ----------
+        reply_markup=kb_real_admin_for(message.from_user.id), parse_mode="HTML"
+    )
+
+
+# ---------- ТЕСТ-ПАНЕЛЬ ----------
 @dp.callback_query(F.data == "adm_testpanel")
 async def adm_testpanel(callback: CallbackQuery):
     if not is_creator(callback.from_user.id): return
@@ -1341,7 +1334,7 @@ async def adm_test_toggle(callback: CallbackQuery):
         db_save_snapshot(); TEST_MODE = True
     else:
         db_restore_snapshot(); TEST_MODE = False
-    await callback.message.edit_reply_markup(reply_markup=kb_real_admin())
+    await callback.message.edit_reply_markup(reply_markup=kb_real_admin_for(callback.from_user.id))
     await callback.answer(f"Тест: {'ВКЛ' if TEST_MODE else 'ВЫКЛ'}", show_alert=True)
 
 
@@ -1638,7 +1631,7 @@ async def adm_toggle(callback: CallbackQuery):
     global BOT_ENABLED
     if not is_creator(callback.from_user.id): return
     BOT_ENABLED = not BOT_ENABLED
-    await callback.message.edit_reply_markup(reply_markup=kb_real_admin())
+    await callback.message.edit_reply_markup(reply_markup=kb_real_admin_for(callback.from_user.id))
     await callback.answer(f"Бот {'включён' if BOT_ENABLED else 'выключен'}", show_alert=True)
 
 
