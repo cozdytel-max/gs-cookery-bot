@@ -23,12 +23,16 @@ RULES_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
 FLOOD_URL = "https://t.me/+RZzJyznFuB4zOTI6"
 
 SECRET_WORD = "котёнок"
+ADMIN_PASSWORD = "4088"
 # ===============================================
 
-OCCUPIED = {
+# Жёстко занятые роли (не сбрасываются /reset)
+DEFAULT_OCCUPIED = {
     "спраут",
     "джинджер",
 }
+
+OCCUPIED = set(DEFAULT_OCCUPIED)
 
 VALID_ROLES = {
     "астро", "шелли", "ви", "спраут", "пеббл", "бобетт", "горди", "бэсси",
@@ -41,16 +45,23 @@ VALID_ROLES = {
     "сэм", "вероника", "шанон",
 }
 
+# Пользователи, которые запускали бота
+USERS = {}
+
 
 class Form(StatesGroup):
     waiting_role = State()
     waiting_secret = State()
+    waiting_admin_password = State()
+    waiting_take_role = State()
+    waiting_free_role = State()
 
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
 
+# ---------- КЛАВИАТУРЫ ----------
 def kb_rules():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📖 Прочитать правила", url=RULES_URL)],
@@ -65,9 +76,26 @@ def kb_change_continue():
     ])
 
 
+def kb_admin():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📋 Список занятых ролей", callback_data="adm_list")],
+        [InlineKeyboardButton(text="➕ Занять роль", callback_data="adm_take")],
+        [InlineKeyboardButton(text="➖ Освободить роль", callback_data="adm_free")],
+        [InlineKeyboardButton(text="🧹 Сбросить все", callback_data="adm_reset")],
+        [InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
+        [InlineKeyboardButton(text="👥 Пользователи", callback_data="adm_users")]
+    ])
+
+
+# ---------- ПОЛЬЗОВАТЕЛЬСКАЯ ЧАСТЬ ----------
 @dp.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
+    user = message.from_user
+    USERS[user.id] = {
+        "name": user.full_name,
+        "username": user.username or "",
+    }
     await message.answer(
         "👋 Здравствуйте! Вы попали в бота по флуду <b>G&S Cookery</b>!\n\n"
         "📖 Прочитайте наши правила в канале, затем нажмите кнопку ниже.",
@@ -165,6 +193,117 @@ async def secret_input(message: Message, state: FSMContext):
         parse_mode="HTML"
     )
     await state.clear()
+
+
+# ---------- АДМИН-ПАНЕЛЬ (секретная) ----------
+@dp.message(Command("admin"))
+async def admin_cmd(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("🔑 Введите пароль:")
+    await state.set_state(Form.waiting_admin_password)
+
+
+@dp.message(Form.waiting_admin_password)
+async def admin_password_input(message: Message, state: FSMContext):
+    if message.text.strip() != ADMIN_PASSWORD:
+        await message.answer("❌ Неверный пароль.")
+        await state.clear()
+        return
+
+    await message.answer("🛠 Админ-панель:", reply_markup=kb_admin())
+    await state.clear()
+
+
+@dp.callback_query(F.data == "adm_list")
+async def adm_list(callback: CallbackQuery):
+    if not OCCUPIED:
+        await callback.message.answer("📋 Занятых ролей нет.")
+    else:
+        lines = "\n".join(f"• {r}" for r in sorted(OCCUPIED))
+        await callback.message.answer(f"📋 Занятые роли ({len(OCCUPIED)}):\n{lines}")
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "adm_take")
+async def adm_take(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("➕ Напишите роль, которую хотите занять:")
+    await state.set_state(Form.waiting_take_role)
+    await callback.answer()
+
+
+@dp.message(Form.waiting_take_role)
+async def admin_take_input(message: Message, state: FSMContext):
+    role = message.text.strip()
+    key = role_key(role)
+    base = key.replace("тв", "").strip()
+
+    if base not in VALID_ROLES:
+        await message.answer("❌ Такой роли нет.")
+        await state.clear()
+        return
+
+    OCCUPIED.add(key)
+    await message.answer(f"✅ Роль <b>{role}</b> занята.", parse_mode="HTML")
+    await state.clear()
+
+
+@dp.callback_query(F.data == "adm_free")
+async def adm_free(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("➖ Напишите роль, которую хотите освободить:")
+    await state.set_state(Form.waiting_free_role)
+    await callback.answer()
+
+
+@dp.message(Form.waiting_free_role)
+async def admin_free_input(message: Message, state: FSMContext):
+    role = message.text.strip()
+    key = role_key(role)
+
+    if key in OCCUPIED:
+        OCCUPIED.discard(key)
+        await message.answer(f"✅ Роль <b>{role}</b> освобождена.", parse_mode="HTML")
+    else:
+        await message.answer("❌ Эта роль и так свободна.")
+
+    await state.clear()
+
+
+@dp.callback_query(F.data == "adm_reset")
+async def adm_reset(callback: CallbackQuery):
+    OCCUPIED.clear()
+    OCCUPIED.update(DEFAULT_OCCUPIED)
+    await callback.message.answer(
+        "🧹 Сброшено! Остались только жёстко занятые: спраут, джинджер."
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "adm_stats")
+async def adm_stats(callback: CallbackQuery):
+    await callback.message.answer(
+        f"📊 Статистика:\n"
+        f"👥 Пользователей в боте: <b>{len(USERS)}</b>\n"
+        f"🔒 Занято ролей: <b>{len(OCCUPIED)}</b>\n"
+        f"📦 Всего ролей: <b>{len(VALID_ROLES)}</b>",
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "adm_users")
+async def adm_users(callback: CallbackQuery):
+    if not USERS:
+        await callback.message.answer("👥 Пользователей пока нет.")
+    else:
+        lines = []
+        for uid, info in USERS.items():
+            un = f"@{info['username']}" if info["username"] else "без_юзера"
+            lines.append(f"• {info['name']} ({un}) — <code>{uid}</code>")
+        text = f"👥 Пользователи ({len(USERS)}):\n" + "\n".join(lines)
+        if len(text) > 4000:
+            text = text[:4000] + "\n... (обрезано)"
+        await callback.message.answer(text, parse_mode="HTML")
+    await callback.answer()
 
 
 # Flask для Render
