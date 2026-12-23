@@ -562,7 +562,7 @@ class LogMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
-dp.message.middleware(LogMiddleware())
+dp.message.outer_middleware(LogMiddleware())
 
 
 # ---------- УТИЛИТЫ ----------
