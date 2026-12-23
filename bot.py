@@ -1,12 +1,14 @@
 import asyncio
 import re
 import os
+import json
 import threading
+from datetime import datetime, timedelta
 from flask import Flask
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (
-    Message, CallbackQuery,
+    Message, CallbackQuery, FSInputFile,
     InlineKeyboardMarkup, InlineKeyboardButton
 )
 from aiogram.fsm.context import FSMContext
@@ -25,29 +27,23 @@ FLOOD_URL = "https://t.me/+RZzJyznFuB4zOTI6"
 
 SECRET_WORD = "котёнок"
 
-FAKE_ADMIN_PASSWORD = "4088"     # обманка
-REAL_ADMIN_PASSWORD = "9022"     # настоящая
+FAKE_ADMIN_PASSWORD = "4088"
+REAL_ADMIN_PASSWORD = "9022"
+
+TEMP_BAN_HOURS = 24
+ADMIN_IDS = {6857297111}
 # ===============================================
 
 DEFAULT_OCCUPIED = {"спраут", "джинджер"}
 
 OCCUPIED = set(DEFAULT_OCCUPIED)
-USERS = {}          # user_id -> {name, username}
-USER_ROLES = {}     # user_id -> role_key (какую роль взял)
-BANNED = set()      # забаненные user_id
+USERS = {}
+USER_ROLES = {}
+BANNED = set()
+TEMP_BANS = {}
 BOT_ENABLED = True
-
-DISABLED_TEXT = (
-    "⏸ Бот временно выключен.\n\n"
-    f"Чтобы узнать информацию о боте, перейдите в наш ТГК: {INFO_URL}"
-)
-
-BANNED_TEXT = (
-    "🚫 Вы больше не сможете использовать бота.\n\n"
-    "Вся переписка будет удалена, а выбранная роль — снята."
-)
-
-FAKE_TEXT = "😈 Извините, похоже что вас обломали."
+TEST_MODE = False
+LOGS = []
 
 VALID_ROLES = {
     "астро", "шелли", "ви", "спраут", "пеббл", "бобетт", "горди", "бэсси",
@@ -60,6 +56,21 @@ VALID_ROLES = {
     "сэм", "вероника", "шанон",
 }
 
+DISABLED_TEXT = (
+    "⏸ <b>Бот временно выключен</b>\n"
+    "━━━━━━━━━━━━━━━━━━\n\n"
+    f"🔗 Узнать информацию о боте: {INFO_URL}"
+)
+
+BANNED_TEXT = (
+    "🚫 <b>Вы забанены</b>\n"
+    "━━━━━━━━━━━━━━━━━━\n\n"
+    "Вы больше не сможете использовать бота.\n"
+    "Вся переписка будет удалена, а роль — снята."
+)
+
+FAKE_TEXT = "😈 Извините, похоже что вас обломали."
+
 
 class Form(StatesGroup):
     waiting_role = State()
@@ -70,58 +81,25 @@ class Form(StatesGroup):
     waiting_free_role = State()
     waiting_ban_id = State()
     waiting_unban_id = State()
-    waiting_find_id = State()
+    waiting_find = State()
     waiting_broadcast = State()
     waiting_give_role_id = State()
     waiting_give_role_name = State()
+    waiting_temp_ban_id = State()
+    waiting_temp_ban_hours = State()
+    waiting_add_role = State()
+    waiting_del_role = State()
 
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
 
-def kb_rules():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📖 Прочитать правила", url=RULES_URL)],
-        [InlineKeyboardButton(text="✅ Я прочитал, продолжить", callback_data="read_ok")]
-    ])
-
-
-def kb_change_continue():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Изменить", callback_data="change_role")],
-        [InlineKeyboardButton(text="Продолжить", callback_data="continue_role")]
-    ])
-
-
-def kb_fake_admin():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📋 Список занятых ролей", callback_data="fake_btn")],
-        [InlineKeyboardButton(text="➕ Занять роль", callback_data="fake_btn")],
-        [InlineKeyboardButton(text="➖ Освободить роль", callback_data="fake_btn")],
-        [InlineKeyboardButton(text="🧹 Сбросить все", callback_data="fake_btn")],
-        [InlineKeyboardButton(text="📊 Статистика", callback_data="fake_btn")],
-        [InlineKeyboardButton(text="👥 Пользователи", callback_data="fake_btn")],
-    ])
-
-
-def kb_real_admin():
-    status = "⏸ Выключить бота" if BOT_ENABLED else "▶️ Включить бота"
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📋 Список занятых ролей", callback_data="adm_list")],
-        [InlineKeyboardButton(text="➕ Занять роль", callback_data="adm_take")],
-        [InlineKeyboardButton(text="➖ Освободить роль", callback_data="adm_free")],
-        [InlineKeyboardButton(text="🧹 Сбросить все", callback_data="adm_reset")],
-        [InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
-        [InlineKeyboardButton(text="👥 Пользователи", callback_data="adm_users")],
-        [InlineKeyboardButton(text="🚫 Забанить по ID", callback_data="adm_ban")],
-        [InlineKeyboardButton(text="✅ Разбанить по ID", callback_data="adm_unban")],
-        [InlineKeyboardButton(text="📜 Список забаненных", callback_data="adm_banlist")],
-        [InlineKeyboardButton(text="🔍 Найти пользователя", callback_data="adm_find")],
-        [InlineKeyboardButton(text="🎭 Выдать роль по ID", callback_data="adm_giverole")],
-        [InlineKeyboardButton(text="📝 Рассылка", callback_data="adm_broadcast")],
-        [InlineKeyboardButton(text=status, callback_data="adm_toggle")]
-    ])
+# ---------- УТИЛИТЫ ----------
+def log_action(text: str):
+    LOGS.append(f"{datetime.now().strftime('%H:%M')} — {text}")
+    if len(LOGS) > 50:
+        del LOGS[:-50]
 
 
 def normalize_role(s: str) -> str:
@@ -132,46 +110,177 @@ def role_key(role: str) -> str:
     return normalize_role(role).replace("тв.", "тв").replace("тв ", "тв").strip()
 
 
+def is_banned(uid: int) -> bool:
+    if uid in BANNED:
+        return True
+    if uid in TEMP_BANS:
+        if datetime.now() < TEMP_BANS[uid]:
+            return True
+        del TEMP_BANS[uid]
+    return False
+
+
+def is_admin(uid: int) -> bool:
+    return uid in ADMIN_IDS
+
+
+# ---------- КЛАВИАТУРЫ ----------
+def kb_rules():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📖 Прочитать правила", url=RULES_URL)],
+        [InlineKeyboardButton(text="✅ Я прочитал, продолжить", callback_data="read_ok")]
+    ])
+
+
+def kb_change_continue():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔁 Изменить", callback_data="change_role")],
+        [InlineKeyboardButton(text="➡️ Продолжить", callback_data="continue_role")]
+    ])
+
+
+def kb_fake_admin():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📋 Список", callback_data="fake_btn")],
+        [InlineKeyboardButton(text="➕ Занять", callback_data="fake_btn")],
+        [InlineKeyboardButton(text="➖ Освободить", callback_data="fake_btn")],
+        [InlineKeyboardButton(text="📊 Статистика", callback_data="fake_btn")],
+    ])
+
+
+def kb_real_admin():
+    status = "⏸ Выключить бота" if BOT_ENABLED else "▶️ Включить бота"
+    test = "🧪 Тест: ВКЛ" if TEST_MODE else "🧪 Тест: ВЫКЛ"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📋 Занятые роли", callback_data="adm_list"),
+         InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
+        [InlineKeyboardButton(text="➕ Занять роль", callback_data="adm_take"),
+         InlineKeyboardButton(text="➖ Освободить роль", callback_data="adm_free")],
+        [InlineKeyboardButton(text="🧹 Сбросить все", callback_data="adm_reset"),
+         InlineKeyboardButton(text="👥 Пользователи", callback_data="adm_users")],
+        [InlineKeyboardButton(text="🚫 Бан навсегда", callback_data="adm_ban"),
+         InlineKeyboardButton(text="⏳ Врем. бан", callback_data="adm_temp_ban")],
+        [InlineKeyboardButton(text="✅ Разбанить", callback_data="adm_unban"),
+         InlineKeyboardButton(text="📜 Бан-лист", callback_data="adm_banlist")],
+        [InlineKeyboardButton(text="🔍 Найти", callback_data="adm_find"),
+         InlineKeyboardButton(text="🎭 Выдать роль", callback_data="adm_giverole")],
+        [InlineKeyboardButton(text="📝 Рассылка", callback_data="adm_broadcast"),
+         InlineKeyboardButton(text="📜 Логи", callback_data="adm_logs")],
+        [InlineKeyboardButton(text="📤 Экспорт", callback_data="adm_export"),
+         InlineKeyboardButton(text="📥 Импорт", callback_data="adm_import")],
+        [InlineKeyboardButton(text="➕ Добавить роль", callback_data="adm_addrole"),
+         InlineKeyboardButton(text="➖ Удалить роль", callback_data="adm_delrole")],
+        [InlineKeyboardButton(text=test, callback_data="adm_test"),
+         InlineKeyboardButton(text=status, callback_data="adm_toggle")]
+    ])
+
+
 # ---------- ПОЛЬЗОВАТЕЛЬСКАЯ ЧАСТЬ ----------
+async def check_subscription(uid: int) -> bool:
+    try:
+        member = await bot.get_chat_member(CHANNEL_ID, uid)
+        return member.status in ("member", "administrator", "creator")
+    except Exception:
+        return False
+
+
 @dp.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     user = message.from_user
 
-    if user.id in BANNED:
+    if is_banned(user.id):
         await message.answer(BANNED_TEXT)
-        # снять роль, если была
         old_key = USER_ROLES.pop(user.id, None)
         if old_key:
             OCCUPIED.discard(old_key)
         return
 
     USERS[user.id] = {"name": user.full_name, "username": user.username or ""}
+    log_action(f"start: {user.full_name} ({user.id})")
+
+    if TEST_MODE and not is_admin(user.id):
+        await message.answer("⏳ <b>Скоро</b>\nБот пока в тест-режиме.", parse_mode="HTML")
+        return
 
     if not BOT_ENABLED:
-        await message.answer(DISABLED_TEXT, disable_web_page_preview=True)
+        await message.answer(DISABLED_TEXT, parse_mode="HTML", disable_web_page_preview=True)
         return
 
     await message.answer(
-        "👋 Здравствуйте! Вы попали в бота по флуду <b>G&S Cookery</b>!\n\n"
-        "📖 Прочитайте наши правила в канале, затем нажмите кнопку ниже.",
+        "✨ <b>G&S Cookery</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "👋 Привет, {name}!\n"
+        "Ты попал в бота по флуду <b>G&S Cookery</b>.\n\n"
+        "📖 Сначала прочитай правила в канале,\n"
+        "а затем нажми кнопку ниже 👇".format(name=user.first_name),
         reply_markup=kb_rules(),
         parse_mode="HTML"
     )
 
 
+@dp.message(Command("roles"))
+async def cmd_roles(message: Message):
+    occupied = ", ".join(sorted(OCCUPIED)) if OCCUPIED else "нет"
+    free = len(VALID_ROLES) - len(OCCUPIED)
+    await message.answer(
+        "🎭 <b>Роли</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"🔒 Занятые ({len(OCCUPIED)}):\n{occupied}\n\n"
+        f"🟢 Свободно: {free}",
+        parse_mode="HTML"
+    )
+
+
+@dp.message(Command("me"))
+async def cmd_me(message: Message):
+    uid = message.from_user.id
+    if is_banned(uid):
+        await message.answer(BANNED_TEXT, parse_mode="HTML")
+        return
+    role = USER_ROLES.get(uid)
+    if role:
+        await message.answer(
+            "🎭 <b>Твой профиль</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            f"Роль: <b>{role}</b>",
+            parse_mode="HTML"
+        )
+    else:
+        await message.answer("🎭 Ты ещё не выбрал роль. Напиши /start")
+
+
 @dp.callback_query(F.data == "read_ok")
 async def read_ok(callback: CallbackQuery, state: FSMContext):
-    if callback.from_user.id in BANNED:
-        await callback.message.answer(BANNED_TEXT)
+    if is_banned(callback.from_user.id):
+        await callback.message.answer(BANNED_TEXT, parse_mode="HTML")
         await callback.answer()
+        return
+    if TEST_MODE and not is_admin(callback.from_user.id):
+        await callback.answer("Скоро.", show_alert=True)
         return
     if not BOT_ENABLED:
         await callback.answer("Бот временно выключен.", show_alert=True)
-        await callback.message.answer(DISABLED_TEXT, disable_web_page_preview=True)
+        await callback.message.answer(DISABLED_TEXT, parse_mode="HTML", disable_web_page_preview=True)
         return
+
+    if not await check_subscription(callback.from_user.id):
+        await callback.message.answer(
+            "❌ <b>Ты не подписан на INFO</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            f"Подпишись: {INFO_URL}\n\n"
+            "После подписки нажми кнопку ещё раз 👇",
+            parse_mode="HTML",
+            disable_web_page_preview=True
+        )
+        await callback.answer()
+        return
+
     await callback.message.answer(
-        "✍️ Напишите, какую роль вы хотите (например: <b>спраут</b> или <b>тв. спраут</b>):",
+        "🎭 <b>Выбери роль</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "Напиши название роли, например:\n"
+        "<code>спраут</code> или <code>тв. спраут</code>",
         parse_mode="HTML"
     )
     await state.set_state(Form.waiting_role)
@@ -180,11 +289,11 @@ async def read_ok(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(Form.waiting_role)
 async def role_input(message: Message, state: FSMContext):
-    if message.from_user.id in BANNED:
-        await message.answer(BANNED_TEXT)
+    if is_banned(message.from_user.id):
+        await message.answer(BANNED_TEXT, parse_mode="HTML")
         return
     if not BOT_ENABLED:
-        await message.answer(DISABLED_TEXT, disable_web_page_preview=True)
+        await message.answer(DISABLED_TEXT, parse_mode="HTML", disable_web_page_preview=True)
         return
 
     role = message.text.strip()
@@ -192,16 +301,18 @@ async def role_input(message: Message, state: FSMContext):
     base = key.replace("тв", "").strip()
 
     if base not in VALID_ROLES:
-        await message.answer("❌ Такой роли нет. Проверьте название и напишите ещё раз.")
+        await message.answer("❌ Такой роли нет. Проверь название и напиши ещё раз.")
         return
 
     if key in OCCUPIED:
-        await message.answer("🚫 Данная роль занята другим участником, попробуйте другую.")
+        await message.answer("🚫 Роль занята. Попробуй другую.")
         return
 
     await state.update_data(chosen_role=role, chosen_key=key)
     await message.answer(
-        f"✅ Ваша роль <b>{role}</b> выбрана!\n\nХотите ли вы её поменять?",
+        f"✅ <b>Роль «{role}» выбрана!</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "Хочешь её поменять?",
         reply_markup=kb_change_continue(),
         parse_mode="HTML"
     )
@@ -209,35 +320,41 @@ async def role_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "change_role")
 async def change_role(callback: CallbackQuery, state: FSMContext):
-    if callback.from_user.id in BANNED:
-        await callback.message.answer(BANNED_TEXT)
+    if is_banned(callback.from_user.id):
+        await callback.message.answer(BANNED_TEXT, parse_mode="HTML")
         await callback.answer()
         return
-    await callback.message.answer("✍️ Напишите другую роль:")
+    await callback.message.answer("🔁 Напиши другую роль:")
     await state.set_state(Form.waiting_role)
     await callback.answer()
 
 
 @dp.callback_query(F.data == "continue_role")
 async def continue_role(callback: CallbackQuery, state: FSMContext):
-    if callback.from_user.id in BANNED:
-        await callback.message.answer(BANNED_TEXT)
+    if is_banned(callback.from_user.id):
+        await callback.message.answer(BANNED_TEXT, parse_mode="HTML")
         await callback.answer()
         return
-    await callback.message.answer("🔐 Введите кодовое слово, которое указано у нас в INFO:")
+    await callback.message.answer(
+        "🔐 <b>Кодовое слово</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "Введи кодовое слово, которое указано у нас в INFO:",
+        parse_mode="HTML"
+    )
     await state.set_state(Form.waiting_secret)
     await callback.answer()
 
 
 @dp.message(Form.waiting_secret)
 async def secret_input(message: Message, state: FSMContext):
-    if message.from_user.id in BANNED:
-        await message.answer(BANNED_TEXT)
+    if is_banned(message.from_user.id):
+        await message.answer(BANNED_TEXT, parse_mode="HTML")
         return
 
     word = message.text.strip().lower()
     if word != SECRET_WORD:
-        await message.answer("❌ Неверное кодовое слово. Попробуйте ещё раз:")
+        await message.answer("❌ Неверное кодовое слово. Попробуй ещё раз:")
+        log_action(f"неверное слово: {message.from_user.full_name}")
         return
 
     data = await state.get_data()
@@ -250,13 +367,16 @@ async def secret_input(message: Message, state: FSMContext):
 
     OCCUPIED.add(key)
     USER_ROLES[message.from_user.id] = key
+    log_action(f"роль: {message.from_user.full_name} → {role}")
 
     user = message.from_user
     report = (
-        f"📢 <b>Новый выбор роли</b>\n"
-        f"👤 {user.full_name} (@{user.username or 'без_юзера'})\n"
+        "🎭 <b>Новый выбор роли</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"👤 {user.full_name}\n"
+        f"🔗 @{user.username or 'без_юзера'}\n"
         f"🆔 <code>{user.id}</code>\n"
-        f"🎭 Роль: <b>{role}</b>"
+        f"🎯 Роль: <b>{role}</b>"
     )
     try:
         await bot.send_message(REPORT_CHAT_ID, report, parse_mode="HTML")
@@ -264,14 +384,16 @@ async def secret_input(message: Message, state: FSMContext):
         print("report error:", e)
 
     await message.answer(
-        f"🎉 Кодовое слово верное! Роль <b>{role}</b> закреплена!\n\n"
-        f"👉 Переходите в наш флуд-чат: {FLOOD_URL}",
+        "🎉 <b>Кодовое слово верное!</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"Роль <b>{role}</b> закреплена за тобой!\n\n"
+        f"👉 Переходи в наш флуд-чат:\n{FLOOD_URL}",
         parse_mode="HTML"
     )
     await state.clear()
 
 
-# ---------- ОБМАНКА /admin ----------
+# ---------- ОБМАНКА ----------
 @dp.message(Command("admin"))
 async def fake_admin_cmd(message: Message, state: FSMContext):
     await state.clear()
@@ -293,7 +415,7 @@ async def fake_btn(callback: CallbackQuery):
     await callback.answer(FAKE_TEXT, show_alert=True)
 
 
-# ---------- НАСТОЯЩАЯ АДМИНКА /dipid0 ----------
+# ---------- НАСТОЯЩАЯ АДМИНКА ----------
 @dp.message(Command("dipid0"))
 async def real_admin_cmd(message: Message, state: FSMContext):
     await state.clear()
@@ -307,7 +429,13 @@ async def real_admin_password(message: Message, state: FSMContext):
     if message.text.strip() != REAL_ADMIN_PASSWORD:
         await message.answer("❌ Неверный пароль.")
         return
-    await message.answer("🛠 Настоящая админ-панель:", reply_markup=kb_real_admin())
+    await message.answer(
+        "🛠 <b>Настоящая админ-панель</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Выбери действие:",
+        reply_markup=kb_real_admin(),
+        parse_mode="HTML"
+    )
 
 
 @dp.callback_query(F.data == "adm_list")
@@ -316,13 +444,18 @@ async def adm_list(callback: CallbackQuery):
         await callback.message.answer("📋 Занятых ролей нет.")
     else:
         lines = "\n".join(f"• {r}" for r in sorted(OCCUPIED))
-        await callback.message.answer(f"📋 Занятые роли ({len(OCCUPIED)}):\n{lines}")
+        await callback.message.answer(
+            f"📋 <b>Занятые роли ({len(OCCUPIED)})</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"{lines}",
+            parse_mode="HTML"
+        )
     await callback.answer()
 
 
 @dp.callback_query(F.data == "adm_take")
 async def adm_take(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer("➕ Напишите роль, которую хотите занять:")
+    await callback.message.answer("➕ Напиши роль, которую хочешь занять:")
     await state.set_state(Form.waiting_take_role)
     await callback.answer()
 
@@ -343,7 +476,7 @@ async def admin_take_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_free")
 async def adm_free(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer("➖ Напишите роль, которую хотите освободить:")
+    await callback.message.answer("➖ Напиши роль, которую хочешь освободить:")
     await state.set_state(Form.waiting_free_role)
     await callback.answer()
 
@@ -365,21 +498,22 @@ async def adm_reset(callback: CallbackQuery):
     OCCUPIED.clear()
     OCCUPIED.update(DEFAULT_OCCUPIED)
     USER_ROLES.clear()
-    await callback.message.answer(
-        "🧹 Сброшено! Остались только жёстко занятые: спраут, джинджер."
-    )
+    await callback.message.answer("🧹 Сброшено!")
     await callback.answer()
 
 
 @dp.callback_query(F.data == "adm_stats")
 async def adm_stats(callback: CallbackQuery):
     await callback.message.answer(
-        f"📊 Статистика:\n"
-        f"👥 Пользователей в боте: <b>{len(USERS)}</b>\n"
+        "📊 <b>Статистика</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"👥 Пользователей: <b>{len(USERS)}</b>\n"
         f"🔒 Занято ролей: <b>{len(OCCUPIED)}</b>\n"
         f"📦 Всего ролей: <b>{len(VALID_ROLES)}</b>\n"
-        f"🚫 Забанено: <b>{len(BANNED)}</b>\n"
-        f"⚙️ Бот: <b>{'включён' if BOT_ENABLED else 'выключен'}</b>",
+        f"🚫 Бан: <b>{len(BANNED)}</b>\n"
+        f"⏳ Врем. бан: <b>{len(TEMP_BANS)}</b>\n"
+        f"⚙️ Бот: <b>{'вкл' if BOT_ENABLED else 'выкл'}</b>\n"
+        f"🧪 Тест: <b>{'вкл' if TEST_MODE else 'выкл'}</b>",
         parse_mode="HTML"
     )
     await callback.answer()
@@ -394,7 +528,7 @@ async def adm_users(callback: CallbackQuery):
         for uid, info in USERS.items():
             un = f"@{info['username']}" if info["username"] else "без_юзера"
             lines.append(f"• {info['name']} ({un}) — <code>{uid}</code>")
-        text = f"👥 Пользователи ({len(USERS)}):\n" + "\n".join(lines)
+        text = f"👥 <b>Пользователи ({len(USERS)})</b>\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines)
         if len(text) > 4000:
             text = text[:4000] + "\n... (обрезано)"
         await callback.message.answer(text, parse_mode="HTML")
@@ -403,7 +537,7 @@ async def adm_users(callback: CallbackQuery):
 
 @dp.callback_query(F.data == "adm_ban")
 async def adm_ban(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer("🚫 Введите ID пользователя для бана:")
+    await callback.message.answer("🚫 Введи ID пользователя:")
     await state.set_state(Form.waiting_ban_id)
     await callback.answer()
 
@@ -416,27 +550,57 @@ async def ban_input(message: Message, state: FSMContext):
         await message.answer("❌ ID должен быть числом.")
         await state.clear()
         return
-
     BANNED.add(uid)
-
     old_key = USER_ROLES.pop(uid, None)
     if old_key:
         OCCUPIED.discard(old_key)
-
-    await message.answer(f"🚫 Пользователь <code>{uid}</code> забанен.", parse_mode="HTML")
-
-    # попытка уведомить и «удалить переписку» — бот может удалить только свои сообщения
+    await message.answer(f"🚫 <code>{uid}</code> забанен навсегда.", parse_mode="HTML")
     try:
-        await bot.send_message(uid, BANNED_TEXT)
+        await bot.send_message(uid, BANNED_TEXT, parse_mode="HTML")
     except Exception:
         pass
+    await state.clear()
 
+
+@dp.callback_query(F.data == "adm_temp_ban")
+async def adm_temp_ban(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("⏳ Введи ID пользователя:")
+    await state.set_state(Form.waiting_temp_ban_id)
+    await callback.answer()
+
+
+@dp.message(Form.waiting_temp_ban_id)
+async def temp_ban_id_input(message: Message, state: FSMContext):
+    try:
+        uid = int(message.text.strip())
+    except ValueError:
+        await message.answer("❌ ID должен быть числом.")
+        await state.clear()
+        return
+    await state.update_data(ban_id=uid)
+    await message.answer(f"⏳ На сколько часов? (по умолч. {TEMP_BAN_HOURS}):")
+    await state.set_state(Form.waiting_temp_ban_hours)
+
+
+@dp.message(Form.waiting_temp_ban_hours)
+async def temp_ban_hours_input(message: Message, state: FSMContext):
+    try:
+        hours = int(message.text.strip())
+    except ValueError:
+        hours = TEMP_BAN_HOURS
+    data = await state.get_data()
+    uid = data.get("ban_id")
+    TEMP_BANS[uid] = datetime.now() + timedelta(hours=hours)
+    old_key = USER_ROLES.pop(uid, None)
+    if old_key:
+        OCCUPIED.discard(old_key)
+    await message.answer(f"⏳ <code>{uid}</code> забанен на {hours} ч.", parse_mode="HTML")
     await state.clear()
 
 
 @dp.callback_query(F.data == "adm_unban")
 async def adm_unban(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer("✅ Введите ID пользователя для разбана:")
+    await callback.message.answer("✅ Введи ID пользователя:")
     await state.set_state(Form.waiting_unban_id)
     await callback.answer()
 
@@ -449,33 +613,43 @@ async def unban_input(message: Message, state: FSMContext):
         await message.answer("❌ ID должен быть числом.")
         await state.clear()
         return
-
+    ok = False
     if uid in BANNED:
         BANNED.discard(uid)
-        await message.answer(f"✅ Пользователь <code>{uid}</code> разбанен.", parse_mode="HTML")
-    else:
-        await message.answer("❌ Такого ID нет в списке забаненных.")
+        ok = True
+    if uid in TEMP_BANS:
+        del TEMP_BANS[uid]
+        ok = True
+    await message.answer("✅ Разбанен." if ok else "❌ Не был забанен.")
     await state.clear()
 
 
 @dp.callback_query(F.data == "adm_banlist")
 async def adm_banlist(callback: CallbackQuery):
-    if not BANNED:
-        await callback.message.answer("📜 Список забаненных пуст.")
-    else:
-        lines = "\n".join(f"• <code>{uid}</code>" for uid in sorted(BANNED))
-        await callback.message.answer(f"📜 Забаненные ({len(BANNED)}):\n{lines}", parse_mode="HTML")
+    lines = []
+    if BANNED:
+        lines.append("Навсегда:")
+        lines += [f"• <code>{u}</code>" for u in sorted(BANNED)]
+    if TEMP_BANS:
+        lines.append("\nВременные:")
+        for u, until in TEMP_BANS.items():
+            lines.append(f"• <code>{u}</code> до {until.strftime('%H:%M %d.%m')}")
+    await callback.message.answer(
+        "📜 <b>Бан-лист</b>\n━━━━━━━━━━━━━━━━━━\n" +
+        ("\n".join(lines) if lines else "пусто"),
+        parse_mode="HTML"
+    )
     await callback.answer()
 
 
 @dp.callback_query(F.data == "adm_find")
 async def adm_find(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer("🔍 Введите ID или @username пользователя:")
-    await state.set_state(Form.waiting_find_id)
+    await callback.message.answer("🔍 Введи ID или @username:")
+    await state.set_state(Form.waiting_find)
     await callback.answer()
 
 
-@dp.message(Form.waiting_find_id)
+@dp.message(Form.waiting_find)
 async def find_input(message: Message, state: FSMContext):
     q = message.text.strip().lstrip("@").lower()
     found = None
@@ -483,19 +657,20 @@ async def find_input(message: Message, state: FSMContext):
         if str(uid) == q or (info["username"] and info["username"].lower() == q):
             found = (uid, info)
             break
-
     if not found:
-        await message.answer("❌ Пользователь не найден.")
+        await message.answer("❌ Не найден.")
     else:
         uid, info = found
         role = USER_ROLES.get(uid, "—")
-        ban = "да" if uid in BANNED else "нет"
+        ban = "да" if uid in BANNED else ("врем." if uid in TEMP_BANS else "нет")
         await message.answer(
-            f"👤 <b>{info['name']}</b>\n"
-            f"🔗 @{info['username'] or 'без_юзера'}\n"
-            f"🆔 <code>{uid}</code>\n"
-            f"🎭 Роль: <b>{role}</b>\n"
-            f"🚫 Забанен: <b>{ban}</b>",
+            "👤 <b>Профиль</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"Имя: <b>{info['name']}</b>\n"
+            f"Юзер: @{info['username'] or 'без_юзера'}\n"
+            f"ID: <code>{uid}</code>\n"
+            f"Роль: <b>{role}</b>\n"
+            f"Бан: <b>{ban}</b>",
             parse_mode="HTML"
         )
     await state.clear()
@@ -503,7 +678,7 @@ async def find_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_giverole")
 async def adm_giverole(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer("🎭 Введите ID пользователя, которому хотите выдать роль:")
+    await callback.message.answer("🎭 Введи ID пользователя:")
     await state.set_state(Form.waiting_give_role_id)
     await callback.answer()
 
@@ -517,7 +692,7 @@ async def give_role_id_input(message: Message, state: FSMContext):
         await state.clear()
         return
     await state.update_data(target_id=uid)
-    await message.answer("✍️ Теперь напишите роль:")
+    await message.answer("✍️ Напиши роль:")
     await state.set_state(Form.waiting_give_role_name)
 
 
@@ -528,58 +703,155 @@ async def give_role_name_input(message: Message, state: FSMContext):
     role = message.text.strip()
     key = role_key(role)
     base = key.replace("тв", "").strip()
-
     if base not in VALID_ROLES:
         await message.answer("❌ Такой роли нет.")
         await state.clear()
         return
-
     old = USER_ROLES.get(uid)
     if old:
         OCCUPIED.discard(old)
-
     OCCUPIED.add(key)
     USER_ROLES[uid] = key
-
-    await message.answer(
-        f"✅ Пользователю <code>{uid}</code> выдана роль <b>{role}</b>.",
-        parse_mode="HTML"
-    )
+    await message.answer(f"✅ <code>{uid}</code> → <b>{role}</b>", parse_mode="HTML")
     await state.clear()
 
 
 @dp.callback_query(F.data == "adm_broadcast")
 async def adm_broadcast(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer("📝 Введите текст для рассылки всем пользователям:")
+    await callback.message.answer("📝 Текст для рассылки:")
     await state.set_state(Form.waiting_broadcast)
     await callback.answer()
 
 
 @dp.message(Form.waiting_broadcast)
 async def broadcast_input(message: Message, state: FSMContext):
-    text = message.text
     sent = 0
     for uid in list(USERS.keys()):
-        if uid in BANNED:
+        if is_banned(uid):
             continue
         try:
-            await bot.send_message(uid, f"📢 {text}")
+            await bot.send_message(uid, f"📢 <b>Рассылка</b>\n━━━━━━━━━━━━━━━━━━\n\n{message.text}", parse_mode="HTML")
             sent += 1
         except Exception:
             pass
-    await message.answer(f"✅ Рассылка отправлена {sent} пользователям.")
+    await message.answer(f"✅ Отправлено: {sent}")
     await state.clear()
+
+
+@dp.callback_query(F.data == "adm_logs")
+async def adm_logs(callback: CallbackQuery):
+    if not LOGS:
+        await callback.message.answer("📜 Логов нет.")
+    else:
+        await callback.message.answer(
+            "📜 <b>Последние действия</b>\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(LOGS[-30:]),
+            parse_mode="HTML"
+        )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "adm_export")
+async def adm_export(callback: CallbackQuery):
+    data = {
+        "occupied": list(OCCUPIED),
+        "users": {str(k): v for k, v in USERS.items()},
+        "user_roles": {str(k): v for k, v in USER_ROLES.items()},
+        "banned": list(BANNED),
+        "temp_bans": {str(k): v.isoformat() for k, v in TEMP_BANS.items()},
+        "valid_roles": list(VALID_ROLES),
+    }
+    path = "/tmp/export.json"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    await callback.message.answer_document(FSInputFile(path, filename="export.json"))
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "adm_import")
+async def adm_import(callback: CallbackQuery):
+    await callback.message.answer(
+        "📥 Отправь JSON-файл (как документ) с данными для импорта."
+    )
+    await callback.answer()
+
+
+@dp.message(F.document)
+async def import_file(message: Message):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    try:
+        file = await bot.get_file(message.document.file_id)
+        data = json.loads((await bot.download_file(file.file_path)).read().decode("utf-8"))
+    except Exception as e:
+        await message.answer(f"❌ Ошибка: {e}")
+        return
+
+    OCCUPIED.clear()
+    OCCUPIED.update(data.get("occupied", DEFAULT_OCCUPIED))
+    USERS.clear()
+    USERS.update({int(k): v for k, v in data.get("users", {}).items()})
+    USER_ROLES.clear()
+    USER_ROLES.update({int(k): v for k, v in data.get("user_roles", {}).items()})
+    BANNED.clear()
+    BANNED.update(data.get("banned", []))
+    TEMP_BANS.clear()
+    for k, v in data.get("temp_bans", {}).items():
+        TEMP_BANS[int(k)] = datetime.fromisoformat(v)
+    VALID_ROLES.clear()
+    VALID_ROLES.update(data.get("valid_roles", VALID_ROLES))
+    await message.answer("✅ Импорт выполнен.")
+
+
+@dp.callback_query(F.data == "adm_addrole")
+async def adm_addrole(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("➕ Введи название новой роли:")
+    await state.set_state(Form.waiting_add_role)
+    await callback.answer()
+
+
+@dp.message(Form.waiting_add_role)
+async def addrole_input(message: Message, state: FSMContext):
+    role = message.text.strip().lower()
+    VALID_ROLES.add(role)
+    await message.answer(f"✅ Роль <b>{role}</b> добавлена.", parse_mode="HTML")
+    await state.clear()
+
+
+@dp.callback_query(F.data == "adm_delrole")
+async def adm_delrole(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer("➖ Введи название роли для удаления:")
+    await state.set_state(Form.waiting_del_role)
+    await callback.answer()
+
+
+@dp.message(Form.waiting_del_role)
+async def delrole_input(message: Message, state: FSMContext):
+    role = message.text.strip().lower()
+    if role in VALID_ROLES:
+        VALID_ROLES.discard(role)
+        await message.answer(f"✅ Роль <b>{role}</b> удалена.", parse_mode="HTML")
+    else:
+        await message.answer("❌ Такой роли нет.")
+    await state.clear()
+
+
+@dp.callback_query(F.data == "adm_test")
+async def adm_test(callback: CallbackQuery):
+    global TEST_MODE
+    TEST_MODE = not TEST_MODE
+    await callback.message.edit_reply_markup(reply_markup=kb_real_admin())
+    await callback.answer(f"Тест-режим: {'вкл' if TEST_MODE else 'выкл'}", show_alert=True)
 
 
 @dp.callback_query(F.data == "adm_toggle")
 async def adm_toggle(callback: CallbackQuery):
     global BOT_ENABLED
     BOT_ENABLED = not BOT_ENABLED
-    status = "включён" if BOT_ENABLED else "выключен"
     await callback.message.edit_reply_markup(reply_markup=kb_real_admin())
-    await callback.answer(f"Бот {status}", show_alert=True)
+    await callback.answer(f"Бот {'включён' if BOT_ENABLED else 'выключен'}", show_alert=True)
 
 
+# ---------- FLASK ----------
 app = Flask(__name__)
 
 
