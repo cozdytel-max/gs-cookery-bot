@@ -145,6 +145,8 @@ def init_db():
                     group_msg_id BIGINT
                 )
             """)
+            # добавляем колонку, если таблица уже была создана без неё
+            cur.execute("ALTER TABLE helper_requests ADD COLUMN IF NOT EXISTS group_msg_id BIGINT")
             cur.execute("CREATE TABLE IF NOT EXISTS helper_cooldown (uid BIGINT PRIMARY KEY, until TIMESTAMP)")
             cur.execute("CREATE TABLE IF NOT EXISTS helper_chat (uid BIGINT PRIMARY KEY, req_id INTEGER)")
             cur.execute("SELECT COUNT(*) FROM occupied")
