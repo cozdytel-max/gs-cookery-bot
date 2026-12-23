@@ -26,7 +26,6 @@ SECRET_WORD = "котёнок"
 ADMIN_PASSWORD = "4088"
 # ===============================================
 
-# Жёстко занятые роли (не сбрасываются /reset)
 DEFAULT_OCCUPIED = {
     "спраут",
     "джинджер",
@@ -45,8 +44,8 @@ VALID_ROLES = {
     "сэм", "вероника", "шанон",
 }
 
-# Пользователи, которые запускали бота
 USERS = {}
+BOT_ENABLED = True
 
 
 class Form(StatesGroup):
@@ -61,7 +60,6 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
 
-# ---------- КЛАВИАТУРЫ ----------
 def kb_rules():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📖 Прочитать правила", url=RULES_URL)],
@@ -77,25 +75,29 @@ def kb_change_continue():
 
 
 def kb_admin():
+    status = "⏸ Выключить бота" if BOT_ENABLED else "▶️ Включить бота"
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📋 Список занятых ролей", callback_data="adm_list")],
         [InlineKeyboardButton(text="➕ Занять роль", callback_data="adm_take")],
         [InlineKeyboardButton(text="➖ Освободить роль", callback_data="adm_free")],
         [InlineKeyboardButton(text="🧹 Сбросить все", callback_data="adm_reset")],
         [InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
-        [InlineKeyboardButton(text="👥 Пользователи", callback_data="adm_users")]
+        [InlineKeyboardButton(text="👥 Пользователи", callback_data="adm_users")],
+        [InlineKeyboardButton(text=status, callback_data="adm_toggle")]
     ])
 
 
-# ---------- ПОЛЬЗОВАТЕЛЬСКАЯ ЧАСТЬ ----------
 @dp.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
+    global BOT_ENABLED
     await state.clear()
     user = message.from_user
-    USERS[user.id] = {
-        "name": user.full_name,
-        "username": user.username or "",
-    }
+    USERS[user.id] = {"name": user.full_name, "username": user.username or ""}
+
+    if not BOT_ENABLED:
+        await message.answer("⏸ Бот временно выключен. Попробуйте позже.")
+        return
+
     await message.answer(
         "👋 Здравствуйте! Вы попали в бота по флуду <b>G&S Cookery</b>!\n\n"
         "📖 Прочитайте наши правила в канале, затем нажмите кнопку ниже.",
@@ -106,6 +108,9 @@ async def cmd_start(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "read_ok")
 async def read_ok(callback: CallbackQuery, state: FSMContext):
+    if not BOT_ENABLED:
+        await callback.answer("Бот временно выключен.", show_alert=True)
+        return
     await callback.message.answer(
         "✍️ Напишите, какую роль вы хотите (например: <b>спраут</b> или <b>тв. спраут</b>):",
         parse_mode="HTML"
@@ -124,6 +129,10 @@ def role_key(role: str) -> str:
 
 @dp.message(Form.waiting_role)
 async def role_input(message: Message, state: FSMContext):
+    if not BOT_ENABLED:
+        await message.answer("⏸ Бот временно выключен. Попробуйте позже.")
+        return
+
     role = message.text.strip()
     key = role_key(role)
     base = key.replace("тв", "").strip()
@@ -146,6 +155,9 @@ async def role_input(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "change_role")
 async def change_role(callback: CallbackQuery, state: FSMContext):
+    if not BOT_ENABLED:
+        await callback.answer("Бот временно выключен.", show_alert=True)
+        return
     await callback.message.answer("✍️ Напишите другую роль:")
     await state.set_state(Form.waiting_role)
     await callback.answer()
@@ -153,17 +165,21 @@ async def change_role(callback: CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "continue_role")
 async def continue_role(callback: CallbackQuery, state: FSMContext):
-    await callback.message.answer(
-        "🔐 Введите кодовое слово, которое указано у нас в INFO:"
-    )
+    if not BOT_ENABLED:
+        await callback.answer("Бот временно выключен.", show_alert=True)
+        return
+    await callback.message.answer("🔐 Введите кодовое слово, которое указано у нас в INFO:")
     await state.set_state(Form.waiting_secret)
     await callback.answer()
 
 
 @dp.message(Form.waiting_secret)
 async def secret_input(message: Message, state: FSMContext):
-    word = message.text.strip().lower()
+    if not BOT_ENABLED:
+        await message.answer("⏸ Бот временно выключен. Попробуйте позже.")
+        return
 
+    word = message.text.strip().lower()
     if word != SECRET_WORD:
         await message.answer("❌ Неверное кодовое слово. Попробуйте ещё раз:")
         return
@@ -181,7 +197,6 @@ async def secret_input(message: Message, state: FSMContext):
         f"🆔 <code>{user.id}</code>\n"
         f"🎭 Роль: <b>{role}</b>"
     )
-
     try:
         await bot.send_message(REPORT_CHAT_ID, report, parse_mode="HTML")
     except Exception as e:
@@ -195,7 +210,7 @@ async def secret_input(message: Message, state: FSMContext):
     await state.clear()
 
 
-# ---------- АДМИН-ПАНЕЛЬ (секретная) ----------
+# ---------- АДМИН-ПАНЕЛЬ ----------
 @dp.message(Command("admin"))
 async def admin_cmd(message: Message, state: FSMContext):
     await state.clear()
@@ -209,7 +224,6 @@ async def admin_password_input(message: Message, state: FSMContext):
         await message.answer("❌ Неверный пароль.")
         await state.clear()
         return
-
     await message.answer("🛠 Админ-панель:", reply_markup=kb_admin())
     await state.clear()
 
@@ -236,12 +250,10 @@ async def admin_take_input(message: Message, state: FSMContext):
     role = message.text.strip()
     key = role_key(role)
     base = key.replace("тв", "").strip()
-
     if base not in VALID_ROLES:
         await message.answer("❌ Такой роли нет.")
         await state.clear()
         return
-
     OCCUPIED.add(key)
     await message.answer(f"✅ Роль <b>{role}</b> занята.", parse_mode="HTML")
     await state.clear()
@@ -258,13 +270,11 @@ async def adm_free(callback: CallbackQuery, state: FSMContext):
 async def admin_free_input(message: Message, state: FSMContext):
     role = message.text.strip()
     key = role_key(role)
-
     if key in OCCUPIED:
         OCCUPIED.discard(key)
         await message.answer(f"✅ Роль <b>{role}</b> освобождена.", parse_mode="HTML")
     else:
         await message.answer("❌ Эта роль и так свободна.")
-
     await state.clear()
 
 
@@ -284,7 +294,8 @@ async def adm_stats(callback: CallbackQuery):
         f"📊 Статистика:\n"
         f"👥 Пользователей в боте: <b>{len(USERS)}</b>\n"
         f"🔒 Занято ролей: <b>{len(OCCUPIED)}</b>\n"
-        f"📦 Всего ролей: <b>{len(VALID_ROLES)}</b>",
+        f"📦 Всего ролей: <b>{len(VALID_ROLES)}</b>\n"
+        f"⚙️ Бот: <b>{'включён' if BOT_ENABLED else 'выключен'}</b>",
         parse_mode="HTML"
     )
     await callback.answer()
@@ -306,7 +317,16 @@ async def adm_users(callback: CallbackQuery):
     await callback.answer()
 
 
-# Flask для Render
+@dp.callback_query(F.data == "adm_toggle")
+async def adm_toggle(callback: CallbackQuery):
+    global BOT_ENABLED
+    BOT_ENABLED = not BOT_ENABLED
+    status = "включён" if BOT_ENABLED else "выключен"
+    await callback.message.edit_reply_markup(reply_markup=kb_admin())
+    await callback.answer(f"Бот {status}", show_alert=True)
+
+
+# Flask
 app = Flask(__name__)
 
 
