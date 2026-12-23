@@ -23,7 +23,7 @@ BOT_TOKEN = "9035469671:AAGn0qvOZSIkuKCSl-ImGAKNZd7wkOdoAgk"
 CHANNEL_ID = -1003566622582
 REPORT_CHAT_ID = -1005892691224
 HELPER_CHAT_ID = -1005828034484
-LOG_CHAT_ID = -5368840476
+LOG_CHAT_ID = -1005614551036   # <-- НОВЫЙ ID супергруппы логов
 
 RULES_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
 INFO_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
@@ -119,8 +119,8 @@ dp = Dispatcher(storage=MemoryStorage())
 async def log_to_group(text: str):
     try:
         await bot.send_message(LOG_CHAT_ID, text, parse_mode="HTML")
-    except Exception:
-        pass
+    except Exception as e:
+        print("LOG ERROR:", e)
 
 
 async def log_bot_message(user_id: int, text: str):
