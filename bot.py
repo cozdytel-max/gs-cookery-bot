@@ -23,11 +23,14 @@ REPORT_CHAT_ID = -1005892691224
 RULES_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
 INFO_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
 FLOOD_URL = "https://t.me/+RZzJyznFuB4zOTI6"
+
 SECRET_WORD = "котёнок"
 FAKE_ADMIN_PASSWORD = "4088"
 REAL_ADMIN_PASSWORD = "9022"
+
 TEMP_BAN_HOURS = 24
 COOLDOWN_MINUTES = 5
+
 CREATOR_ID = 6857297111
 FRIEND_ID = 8329980441
 ADMIN_IDS = {CREATOR_ID, FRIEND_ID}
@@ -1124,6 +1127,331 @@ async def clear_role_input(message: Message, state: FSMContext):
         await message.answer(f"✅ Роль у <code>{uid}</code> снята.", parse_mode="HTML")
     else: await message.answer("❌ У него нет роли.")
     await state.clear()
+
+
+# ---------- РУЧНЫЕ КОМАНДЫ С ТОЧКОЙ ----------
+@dp.message(F.text.startswith("."))
+async def dot_command(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    text = message.text[1:].strip().lower()
+    parts = text.split(maxsplit=1)
+    cmd = parts[0] if parts else ""
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    global BOT_ENABLED, TEST_MODE, TEST_PAUSED, TEST_START_TIME
+
+    if cmd in ("список", "list"):
+        lines = "\n".join(f"• {r}" for r in sorted(OCCUPIED)) or "пусто"
+        await message.answer(f"📋 <b>Занятые роли ({len(OCCUPIED)})</b>\n━━━━━━━━━━━━━━━━━━\n{lines}", parse_mode="HTML")
+        return
+
+    if cmd == "занять":
+        if not arg:
+            await message.answer("Использование: . занять <роль>"); return
+        key = role_key(arg)
+        if key.replace("тв", "").strip() not in VALID_ROLES:
+            await message.answer("❌ Такой роли нет."); return
+        OCCUPIED.add(key)
+        await message.answer(f"✅ Роль <b>{arg}</b> занята.", parse_mode="HTML"); return
+
+    if cmd == "освободить":
+        if not arg:
+            await message.answer("Использование: . освободить <роль>"); return
+        key = role_key(arg)
+        if key in OCCUPIED:
+            OCCUPIED.discard(key); await notify_watchers(key)
+            await message.answer(f"✅ Роль <b>{arg}</b> освобождена.", parse_mode="HTML")
+        else:
+            await message.answer("❌ Эта роль и так свободна.")
+        return
+
+    if cmd == "сброс":
+        OCCUPIED.clear(); OCCUPIED.update(DEFAULT_OCCUPIED); USER_ROLES.clear()
+        await message.answer("🧹 Сброшено!"); return
+
+    if cmd in ("статистика", "stats"):
+        await message.answer(
+            "📊 <b>Статистика</b>\n━━━━━━━━━━━━━━━━━━\n"
+            f"👥 Пользователей: <b>{len(USERS)}</b>\n"
+            f"🔒 Занято ролей: <b>{len(OCCUPIED)}</b>\n"
+            f"📦 Всего ролей: <b>{len(VALID_ROLES)}</b>\n"
+            f"🚫 Бан: <b>{len(BANNED)}</b>\n"
+            f"⏳ Врем. бан: <b>{len(TEMP_BANS)}</b>\n"
+            f"⚙️ Бот: <b>{'вкл' if BOT_ENABLED else 'выкл'}</b>\n"
+            f"🧪 Тест: <b>{'вкл' if TEST_MODE else 'выкл'}</b>",
+            parse_mode="HTML"
+        ); return
+
+    if cmd in ("пользователи", "users"):
+        if not USERS:
+            await message.answer("👥 Пользователей пока нет."); return
+        lines = [f"• {info['name']} (@{info['username'] or 'без_юзера'}) — <code>{uid}</code>"
+                 for uid, info in USERS.items()]
+        text2 = f"👥 <b>Пользователи ({len(USERS)})</b>\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines)
+        if len(text2) > 4000: text2 = text2[:4000] + "\n..."
+        await message.answer(text2, parse_mode="HTML"); return
+
+    if cmd == "бан":
+        if arg.startswith("@"):
+            q = arg[1:].lower()
+            uid = next((u for u, info in USERS.items()
+                        if info["username"] and info["username"].lower() == q), None)
+            if not uid:
+                await message.answer("❌ Пользователь не найден."); return
+        else:
+            try: uid = int(arg)
+            except ValueError:
+                await message.answer("❌ Укажи ID или @username."); return
+        BANNED.add(uid)
+        old_key = USER_ROLES.pop(uid, None)
+        if old_key:
+            OCCUPIED.discard(old_key); await notify_watchers(old_key)
+        await message.answer(f"🚫 <code>{uid}</code> забанен.", parse_mode="HTML")
+        try: await bot.send_message(uid, BANNED_TEXT, parse_mode="HTML")
+        except Exception: pass
+        return
+
+    if cmd == "разбан":
+        if arg.startswith("@"):
+            q = arg[1:].lower()
+            uid = next((u for u, info in USERS.items()
+                        if info["username"] and info["username"].lower() == q), None)
+            if not uid:
+                await message.answer("❌ Пользователь не найден."); return
+        else:
+            try: uid = int(arg)
+            except ValueError:
+                await message.answer("❌ Укажи ID или @username."); return
+        ok = False
+        if uid in BANNED: BANNED.discard(uid); ok = True
+        if uid in TEMP_BANS: del TEMP_BANS[uid]; ok = True
+        await message.answer("✅ Разбанен." if ok else "❌ Не был забанен."); return
+
+    if cmd == "найти":
+        q = arg.lstrip("@").lower(); found = None
+        for uid, info in USERS.items():
+            if str(uid) == q or (info["username"] and info["username"].lower() == q):
+                found = (uid, info); break
+        if not found:
+            await message.answer("❌ Не найден.")
+        else:
+            uid, info = found
+            role = USER_ROLES.get(uid, "—")
+            ban = "да" if uid in BANNED else ("врем." if uid in TEMP_BANS else "нет")
+            await message.answer(
+                "👤 <b>Профиль</b>\n━━━━━━━━━━━━━━━━━━\n"
+                f"Имя: <b>{info['name']}</b>\nЮзер: @{info['username'] or 'без_юзера'}\n"
+                f"ID: <code>{uid}</code>\nРоль: <b>{role}</b>\nБан: <b>{ban}</b>\n"
+                f"Заходов: <b>{info['visits']}</b>", parse_mode="HTML"
+            )
+        return
+
+    if cmd == "выдать":
+        parts2 = arg.split(maxsplit=1)
+        if len(parts2) < 2:
+            await message.answer("Использование: . выдать <ID> <роль>"); return
+        try: uid = int(parts2[0])
+        except ValueError:
+            await message.answer("❌ ID должен быть числом."); return
+        role = parts2[1].strip(); key = role_key(role)
+        if key.replace("тв", "").strip() not in VALID_ROLES:
+            await message.answer("❌ Такой роли нет."); return
+        old = USER_ROLES.get(uid)
+        if old:
+            OCCUPIED.discard(old); await notify_watchers(old)
+        OCCUPIED.add(key); USER_ROLES[uid] = key
+        USER_ROLE_HISTORY.setdefault(uid, []).append(role)
+        await message.answer(f"✅ <code>{uid}</code> → <b>{role}</b>", parse_mode="HTML"); return
+
+    if cmd == "снять":
+        try: uid = int(arg)
+        except ValueError:
+            await message.answer("❌ Укажи ID."); return
+        old = USER_ROLES.pop(uid, None)
+        if old:
+            OCCUPIED.discard(old); await notify_watchers(old)
+            await message.answer(f"✅ Роль у <code>{uid}</code> снята.", parse_mode="HTML")
+        else:
+            await message.answer("❌ У него нет роли.")
+        return
+
+    if cmd == "рассылка":
+        if not arg:
+            await message.answer("Использование: . рассылка <текст>"); return
+        sent = 0
+        for uid in list(USERS.keys()):
+            if is_banned(uid): continue
+            try:
+                await bot.send_message(uid, f"📢 <b>Рассылка</b>\n━━━━━━━━━━━━━━━━━━\n\n{arg}", parse_mode="HTML")
+                sent += 1
+            except Exception: pass
+        await message.answer(f"✅ Отправлено: {sent}"); return
+
+    if cmd == "логи":
+        if not LOGS:
+            await message.answer("📜 Логов нет.")
+        else:
+            await message.answer("📜 <b>Логи</b>\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(LOGS[-30:]), parse_mode="HTML")
+        return
+
+    if cmd == "топ":
+        if not ROLE_POPULARITY:
+            await message.answer("📊 Пока нет данных.")
+        else:
+            top = sorted(ROLE_POPULARITY.items(), key=lambda x: x[1], reverse=True)[:15]
+            lines = "\n".join(f"{i}. {r} — <b>{c}</b>" for i, (r, c) in enumerate(top, 1))
+            await message.answer("📊 <b>Топ ролей</b>\n━━━━━━━━━━━━━━━━━━\n" + lines, parse_mode="HTML")
+        return
+
+    if cmd == "онлайн":
+        now = datetime.now()
+        online = [(uid, info) for uid, info in USERS.items()
+                  if info.get("last_active") and (now - info["last_active"]).total_seconds() < 86400]
+        if not online:
+            await message.answer("🌐 За последние 24 часа никого.")
+        else:
+            lines = "\n".join(f"• {info['name']} (@{info['username'] or 'без_юзера'}) — <code>{uid}</code>"
+                              for uid, info in online[:30])
+            await message.answer(f"🌐 <b>Активные за 24ч ({len(online)})</b>\n━━━━━━━━━━━━━━━━━━\n" + lines, parse_mode="HTML")
+        return
+
+    if cmd == "история":
+        try: uid = int(arg)
+        except ValueError:
+            await message.answer("❌ Укажи ID."); return
+        hist = USER_ROLE_HISTORY.get(uid, [])
+        if not hist:
+            await message.answer("📈 История пуста.")
+        else:
+            lines = "\n".join(f"• {r}" for r in hist[-20:])
+            await message.answer(f"📈 <b>История ({uid})</b>\n━━━━━━━━━━━━━━━━━━\n" + lines, parse_mode="HTML")
+        return
+
+    if cmd == "сброс кд":
+        try: uid = int(arg)
+        except ValueError:
+            await message.answer("❌ Укажи ID."); return
+        USER_COOLDOWN.pop(uid, None)
+        await message.answer(f"✅ КД для <code>{uid}</code> сброшен.", parse_mode="HTML"); return
+
+    if cmd == "выключить бота":
+        BOT_ENABLED = False
+        await message.answer("⏸ Бот выключен."); return
+
+    if cmd == "включить бота":
+        BOT_ENABLED = True
+        await message.answer("▶️ Бот включён."); return
+
+    if cmd == "тест вкл":
+        if not TEST_MODE:
+            take_snapshot(); TEST_MODE = True; TEST_START_TIME = datetime.now()
+        await message.answer("🧪 Тест включён. Снимок сохранён."); return
+
+    if cmd == "тест выкл":
+        if TEST_MODE:
+            restore_snapshot(); TEST_MODE = False; TEST_PAUSED = False; TEST_START_TIME = None
+        await message.answer("🧪 Тест выключен. Данные восстановлены."); return
+
+    if cmd == "тест пауза":
+        TEST_PAUSED = True
+        await message.answer("⏸ Тест на паузе."); return
+
+    if cmd == "тест продолжить":
+        TEST_PAUSED = False
+        await message.answer("▶️ Тест продолжен."); return
+
+    if cmd == "тест статус":
+        elapsed = "—"
+        if TEST_START_TIME:
+            elapsed = str(datetime.now() - TEST_START_TIME).split(".")[0]
+        await message.answer(
+            f"📊 <b>Тест-режим</b>: {'ВКЛ' if TEST_MODE else 'ВЫКЛ'}\n"
+            f"⏸ Пауза: {'да' if TEST_PAUSED else 'нет'}\n"
+            f"⏱ Длительность: {elapsed}\n"
+            f"👥 Пользователей: {len(USERS)}\n"
+            f"🔒 Занято: {len(OCCUPIED)}\n"
+            f"🚫 Бан: {len(BANNED)}\n"
+            f"📜 Тест-логов: {len(TEST_LOGS)}",
+            parse_mode="HTML"
+        ); return
+
+    if cmd == "тест логи":
+        if not TEST_LOGS:
+            await message.answer("📜 Тест-логов нет.")
+        else:
+            await message.answer("📜 <b>Тест-логи</b>\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(TEST_LOGS[-30:]), parse_mode="HTML")
+        return
+
+    if cmd == "тест сброс":
+        OCCUPIED.clear(); OCCUPIED.update(DEFAULT_OCCUPIED); USER_ROLES.clear()
+        await message.answer("🧹 Тестовые роли сброшены."); return
+
+    if cmd == "тест случайная":
+        r = pick_random_free()
+        if not r:
+            await message.answer("Все роли заняты."); return
+        key = role_key(r)
+        await state.update_data(chosen_role=r, chosen_key=key)
+        await finalize_role(message, state, message.from_user); return
+
+    if cmd == "тест масса выдать":
+        free = [r for r in VALID_ROLES if r not in OCCUPIED]
+        for uid in list(USERS.keys()):
+            if uid in ADMIN_IDS or is_banned(uid) or uid in USER_ROLES: continue
+            if not free: break
+            r = free.pop(0); key = role_key(r)
+            OCCUPIED.add(key); USER_ROLES[uid] = key
+            USER_ROLE_HISTORY.setdefault(uid, []).append(r)
+        await message.answer("✅ Массовая выдача выполнена."); return
+
+    if cmd == "тест масса сброс":
+        USER_ROLES.clear(); OCCUPIED.clear(); OCCUPIED.update(DEFAULT_OCCUPIED)
+        await message.answer("✅ Массовый сброс."); return
+
+    if cmd == "тест снимок":
+        take_snapshot()
+        await message.answer("🔁 Снимок обновлён."); return
+
+    if cmd == "тест очистить":
+        TEST_LOGS.clear()
+        await message.answer("🗑 Тест-логи очищены."); return
+
+    if cmd == "добавить роль":
+        if not arg:
+            await message.answer("Использование: . добавить роль <название>"); return
+        VALID_ROLES.add(arg.lower())
+        await message.answer(f"✅ Роль <b>{arg}</b> добавлена.", parse_mode="HTML"); return
+
+    if cmd == "удалить роль":
+        if not arg:
+            await message.answer("Использование: . удалить роль <название>"); return
+        if arg.lower() in VALID_ROLES:
+            VALID_ROLES.discard(arg.lower())
+            await message.answer(f"✅ Роль <b>{arg}</b> удалена.", parse_mode="HTML")
+        else:
+            await message.answer("❌ Такой роли нет.")
+        return
+
+    if cmd == "экспорт":
+        data = {
+            "occupied": list(OCCUPIED),
+            "users": {str(k): {"name": v["name"], "username": v["username"], "visits": v["visits"],
+                                "last_active": v["last_active"].isoformat()} for k, v in USERS.items()},
+            "user_roles": {str(k): v for k, v in USER_ROLES.items()},
+            "user_role_history": {str(k): v for k, v in USER_ROLE_HISTORY.items()},
+            "banned": list(BANNED),
+            "temp_bans": {str(k): v.isoformat() for k, v in TEMP_BANS.items()},
+            "valid_roles": list(VALID_ROLES),
+            "role_popularity": ROLE_POPULARITY,
+        }
+        path = "/tmp/export.json"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        await message.answer_document(FSInputFile(path, filename="export.json"))
+        return
+
+    await message.answer("❓ Неизвестная команда.")
 
 
 # ---------- FLASK ----------
