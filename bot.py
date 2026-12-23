@@ -22,7 +22,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 BOT_TOKEN = "9035469671:AAGn0qvOZSIkuKCSl-ImGAKNZd7wkOdoAgk"
 CHANNEL_ID = -1003566622582
 REPORT_CHAT_ID = -1005892691224
-HELPER_CHAT_ID = -5452201318
+HELPER_CHAT_ID = -1005828034484   # <-- НОВЫЙ ID группы обращений (супергруппа)
 
 RULES_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
 INFO_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
@@ -1307,7 +1307,7 @@ async def adm_export(callback: CallbackQuery):
     data = {"occupied": occ, "users": [dict(u) for u in users], "banned": banned,
             "temp": [(u, until.isoformat()) for u, until in temp]}
     path = "/tmp/export.json"
-    with open(path, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=2)
+    with open(path, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=2, default=str)
     await callback.message.answer_document(FSInputFile(path, filename="export.json")); await callback.answer()
 
 
