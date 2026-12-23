@@ -22,7 +22,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 BOT_TOKEN = "9035469671:AAGn0qvOZSIkuKCSl-ImGAKNZd7wkOdoAgk"
 CHANNEL_ID = -1003566622582
 REPORT_CHAT_ID = -1005892691224
-HELPER_CHAT_ID = -1005828034484   # <-- НОВЫЙ ID группы обращений (супергруппа)
+HELPER_CHAT_ID = -1005828034484
 
 RULES_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
 INFO_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
@@ -69,11 +69,18 @@ TUNE_ROLES = ["поппи", "бокстен", "шримпо", "тудлс", "т�
 LORE_ROLES = ["денди", "дайл", "десса", "диода", "артур", "делайла", "деван",
               "остин", "сэм", "вероника", "шанон"]
 
-DISABLED_TEXT = f"⏸ <b>Бот временно выключен</b>\n━━━━━━━━━━━━━━━━━━\n\n🔗 {INFO_URL}"
-BANNED_TEXT = ("🚫 <b>Вы забанены</b>\n━━━━━━━━━━━━━━━━━━\n\n"
-               "Вы больше не сможете использовать бота.\nВся переписка будет удалена, а роль — снята.")
+DISABLED_TEXT = (
+    "🚧 <b>Бот на паузе</b>\n━━━━━━━━━━━━━━━━━━\n\n"
+    "Мы скоро вернёмся! 😉\n"
+    f"🔗 {INFO_URL}"
+)
+BANNED_TEXT = (
+    "🚫 <b>Вы заблокированы</b>\n━━━━━━━━━━━━━━━━━━\n\n"
+    "Вы больше не сможете использовать бота.\n"
+    "Вся переписка удалена, роль снята. 🥀"
+)
 FAKE_TEXT = "😈 Извините, похоже что вас обломали."
-TEST_PAUSED_TEXT = "⏸ Тест на паузе. Попробуй позже."
+TEST_PAUSED_TEXT = "⏳ Тест-режим на паузе. Попробуйте позже."
 
 
 class Form(StatesGroup):
@@ -101,6 +108,7 @@ class Form(StatesGroup):
     waiting_helper_text = State()
     waiting_admin_answer = State()
     waiting_ban_duration = State()
+    waiting_chat_message = State()
 
 
 bot = Bot(token=BOT_TOKEN)
@@ -133,10 +141,12 @@ def init_db():
                 CREATE TABLE IF NOT EXISTS helper_requests (
                     id SERIAL PRIMARY KEY, uid BIGINT, name TEXT, username TEXT,
                     text TEXT, status TEXT DEFAULT 'open', admin_answer TEXT,
-                    created_at TIMESTAMP DEFAULT NOW(), closed_at TIMESTAMP
+                    created_at TIMESTAMP DEFAULT NOW(), closed_at TIMESTAMP,
+                    group_msg_id BIGINT
                 )
             """)
             cur.execute("CREATE TABLE IF NOT EXISTS helper_cooldown (uid BIGINT PRIMARY KEY, until TIMESTAMP)")
+            cur.execute("CREATE TABLE IF NOT EXISTS helper_chat (uid BIGINT PRIMARY KEY, req_id INTEGER)")
             cur.execute("SELECT COUNT(*) FROM occupied")
             if cur.fetchone()[0] == 0:
                 for r in DEFAULT_OCCUPIED:
@@ -316,6 +326,13 @@ def db_get_logs(limit=30):
             return [(row[0].strftime("%H:%M"), row[1]) for row in cur.fetchall()][::-1]
 
 
+def db_clear_logs():
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM logs")
+        conn.commit()
+
+
 def db_save_snapshot():
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -410,6 +427,29 @@ def db_set_helper_cooldown(uid):
         with conn.cursor() as cur:
             cur.execute("INSERT INTO helper_cooldown (uid, until) VALUES (%s, %s) ON CONFLICT (uid) DO UPDATE SET until = %s",
                         (uid, until, until))
+        conn.commit()
+
+
+def db_set_chat(uid, req_id):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO helper_chat (uid, req_id) VALUES (%s, %s) ON CONFLICT (uid) DO UPDATE SET req_id = %s",
+                        (uid, req_id, req_id))
+        conn.commit()
+
+
+def db_get_chat(uid):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT req_id FROM helper_chat WHERE uid = %s", (uid,))
+            row = cur.fetchone()
+            return row[0] if row else None
+
+
+def db_clear_chat(uid):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM helper_chat WHERE uid = %s", (uid,))
         conn.commit()
 
 
@@ -530,6 +570,10 @@ def kb_test_panel():
          InlineKeyboardButton(text="🧹 Сброс тестовых", callback_data="test_reset")],
         [InlineKeyboardButton(text="📊 Что в тесте", callback_data="test_status"),
          InlineKeyboardButton(text="📜 Тест-логи", callback_data="test_logs")],
+        [InlineKeyboardButton(text="🔁 Снимок", callback_data="test_resnapshot"),
+         InlineKeyboardButton(text="🧽 Массовый сброс", callback_data="test_mass_clear")],
+        [InlineKeyboardButton(text="🎭 Массовая выдача", callback_data="test_mass_give"),
+         InlineKeyboardButton(text="🗑 Очистить тест-логи", callback_data="test_cleardata")],
         [InlineKeyboardButton(text="🔙 Назад", callback_data="adm_back")]
     ])
 
@@ -773,7 +817,7 @@ async def finalize_role(target_message: Message, state: FSMContext, user):
     await state.clear()
 
 
-# ---------- ОБРАЩЕНИЯ В ПОДДЕРЖКУ ----------
+# ---------- ЧАТ С АДМИНОМ ----------
 @dp.callback_query(F.data == "contact_admin")
 async def cb_contact_admin(callback: CallbackQuery, state: FSMContext):
     if db_is_banned(callback.from_user.id):
@@ -804,15 +848,17 @@ async def helper_text_input(message: Message, state: FSMContext):
         await message.answer("❌ Слишком короткое сообщение."); return
     req_id = db_create_helper_request(uid, message.from_user.full_name, message.from_user.username or "", text)
     if not is_admin(uid): db_set_helper_cooldown(uid)
+    db_set_chat(uid, req_id)
     log_action(f"обращение #{req_id} от {message.from_user.full_name}")
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✅ Принять", callback_data=f"accept_req_{req_id}"),
          InlineKeyboardButton(text="🚫 Заблокировать", callback_data=f"ban_req_{req_id}")],
-        [InlineKeyboardButton(text="👤 Профиль", callback_data=f"profile_req_{req_id}")]
+        [InlineKeyboardButton(text="👤 Профиль", callback_data=f"profile_req_{req_id}"),
+         InlineKeyboardButton(text="🗑 Закрыть", callback_data=f"close_req_{req_id}")]
     ])
     try:
-        await bot.send_message(
+        sent = await bot.send_message(
             HELPER_CHAT_ID,
             "📨 <b>Новый запрос в поддержку</b>\n━━━━━━━━━━━━━━━━━━\n"
             f"👤 {message.from_user.full_name}\n"
@@ -821,10 +867,65 @@ async def helper_text_input(message: Message, state: FSMContext):
             f"💬 {text}\n\n<i>#{req_id}</i>",
             parse_mode="HTML", reply_markup=kb
         )
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE helper_requests SET group_msg_id = %s WHERE id = %s", (sent.message_id, req_id))
+            conn.commit()
     except Exception as e:
         await message.answer(f"⚠️ Не удалось передать: {e}"); await state.clear(); return
-    await message.answer("📨 Ваше обращение отправлено!\nНа вашу просьбу отреагирует админ. Ожидайте ответа сюда 👇")
+    await message.answer(
+        "📨 Ваше обращение отправлено!\n"
+        "Теперь вы можете общаться с админом — просто пиши сообщения сюда 👇"
+    )
     await state.clear()
+    await state.set_state(Form.waiting_chat_message)
+
+
+@dp.message(Form.waiting_chat_message)
+async def chat_message_from_user(message: Message, state: FSMContext):
+    uid = message.from_user.id
+    req_id = db_get_chat(uid)
+    if not req_id:
+        await state.clear(); return
+    req = db_get_helper_request(req_id)
+    if not req or req["status"] == "closed":
+        await message.answer("🔒 Это обращение закрыто. Нажми «📨 Связаться с админом», чтобы создать новое.")
+        await state.clear(); return
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Принять", callback_data=f"accept_req_{req_id}"),
+         InlineKeyboardButton(text="🚫 Заблокировать", callback_data=f"ban_req_{req_id}")],
+        [InlineKeyboardButton(text="👤 Профиль", callback_data=f"profile_req_{req_id}"),
+         InlineKeyboardButton(text="🗑 Закрыть", callback_data=f"close_req_{req_id}")]
+    ])
+    try:
+        await bot.send_message(
+            HELPER_CHAT_ID,
+            f"💬 <b>Сообщение от игрока</b> (обращение #{req_id})\n"
+            f"👤 {message.from_user.full_name} (@{message.from_user.username or 'без_юзера'})\n\n"
+            f"{message.text}",
+            parse_mode="HTML", reply_markup=kb
+        )
+    except Exception:
+        pass
+    await message.answer("✉️ Отправлено админу.")
+
+
+@dp.callback_query(F.data.startswith("close_req_"))
+async def cb_close_request(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id): return
+    req_id = int(callback.data.split("_")[2])
+    req = db_get_helper_request(req_id)
+    if not req: await callback.answer("Не найдено.", show_alert=True); return
+    if req["status"] == "closed":
+        await callback.answer("Уже закрыт.", show_alert=True); return
+    db_close_helper_request(req_id, "Закрыто админом")
+    db_clear_chat(req["uid"])
+    await callback.message.answer(f"🔒 Обращение #{req_id} закрыто.")
+    try:
+        await bot.send_message(req["uid"], "🔒 Ваше обращение закрыто администрацией.")
+    except Exception:
+        pass
+    await callback.answer()
 
 
 @dp.callback_query(F.data.startswith("accept_req_"))
@@ -1120,6 +1221,44 @@ async def adm_test_toggle(callback: CallbackQuery):
     await callback.answer(f"Тест: {'ВКЛ' if TEST_MODE else 'ВЫКЛ'}", show_alert=True)
 
 
+@dp.callback_query(F.data == "test_resnapshot")
+async def test_resnapshot(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id): return
+    db_save_snapshot(); await callback.answer("Снимок обновлён.", show_alert=True)
+
+
+@dp.callback_query(F.data == "test_mass_clear")
+async def test_mass_clear(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id): return
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM roles")
+            cur.execute("DELETE FROM occupied")
+            for r in DEFAULT_OCCUPIED:
+                cur.execute("INSERT INTO occupied (role) VALUES (%s) ON CONFLICT DO NOTHING", (r,))
+        conn.commit()
+    await callback.answer("Массовый сброс ролей.", show_alert=True)
+
+
+@dp.callback_query(F.data == "test_mass_give")
+async def test_mass_give(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id): return
+    free = [r for r in VALID_ROLES if r not in db_get_occupied()]
+    for u in db_get_all_users():
+        uid = u["uid"]
+        if is_admin(uid) or db_is_banned(uid) or db_get_user_role(uid): continue
+        if not free: break
+        r = free.pop(0); key = role_key(r)
+        db_add_occupied(key); db_set_user_role(uid, key); db_add_history(uid, r)
+    await callback.answer("Массовая выдача выполнена.", show_alert=True)
+
+
+@dp.callback_query(F.data == "test_cleardata")
+async def test_cleardata(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id): return
+    TEST_LOGS.clear(); await callback.answer("Тест-логи очищены.", show_alert=True)
+
+
 # ---------- ОСТАЛЬНЫЕ АДМИН-ФУНКЦИИ ----------
 @dp.callback_query(F.data == "adm_list")
 async def adm_list(callback: CallbackQuery):
@@ -1294,10 +1433,7 @@ async def adm_logs(callback: CallbackQuery):
 @dp.callback_query(F.data == "adm_clearlogs")
 async def adm_clearlogs(callback: CallbackQuery):
     if not is_admin(callback.from_user.id): return
-    with get_conn() as conn:
-        with conn.cursor() as cur: cur.execute("DELETE FROM logs")
-        conn.commit()
-    await callback.answer("Логи очищены.", show_alert=True)
+    db_clear_logs(); await callback.answer("Логи очищены.", show_alert=True)
 
 
 @dp.callback_query(F.data == "adm_export")
