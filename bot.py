@@ -21,15 +21,15 @@ REPORT_CHAT_ID = -1005892691224
 
 RULES_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
 FLOOD_URL = "https://t.me/+RZzJyznFuB4zOTI6"
+
+SECRET_WORD = "котёнок"
 # ===============================================
 
-# Уже занятые роли (мейны)
 OCCUPIED = {
     "спраут",
     "джинджер",
 }
 
-# Справочник существующих ролей (для проверки "такой роли нет")
 VALID_ROLES = {
     "астро", "шелли", "ви", "спраут", "пеббл", "бобетт", "горди", "бэсси",
     "поппи", "бокстен", "шримпо", "тудлс", "тиша", "финн", "брайтни", "космо",
@@ -39,12 +39,12 @@ VALID_ROLES = {
     "флайт", "кокоа",
     "денди", "дайл", "десса", "диода", "артур", "делайла", "деван", "остин",
     "сэм", "вероника", "шанон",
-    # tv-варианты, если нужно — можно добавить сюда с префиксом "тв."
 }
 
 
 class Form(StatesGroup):
     waiting_role = State()
+    waiting_secret = State()
 
 
 bot = Bot(token=BOT_TOKEN)
@@ -98,7 +98,6 @@ def role_key(role: str) -> str:
 async def role_input(message: Message, state: FSMContext):
     role = message.text.strip()
     key = role_key(role)
-
     base = key.replace("тв", "").strip()
 
     if base not in VALID_ROLES:
@@ -126,13 +125,28 @@ async def change_role(callback: CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "continue_role")
 async def continue_role(callback: CallbackQuery, state: FSMContext):
+    await callback.message.answer(
+        "🔐 Введите кодовое слово, которое указано у нас в INFO:"
+    )
+    await state.set_state(Form.waiting_secret)
+    await callback.answer()
+
+
+@dp.message(Form.waiting_secret)
+async def secret_input(message: Message, state: FSMContext):
+    word = message.text.strip().lower()
+
+    if word != SECRET_WORD:
+        await message.answer("❌ Неверное кодовое слово. Попробуйте ещё раз:")
+        return
+
     data = await state.get_data()
     role = data.get("chosen_role", "роль")
     key = data.get("chosen_key", role_key(role))
 
     OCCUPIED.add(key)
 
-    user = callback.from_user
+    user = message.from_user
     report = (
         f"📢 <b>Новый выбор роли</b>\n"
         f"👤 {user.full_name} (@{user.username or 'без_юзера'})\n"
@@ -145,13 +159,12 @@ async def continue_role(callback: CallbackQuery, state: FSMContext):
     except Exception as e:
         print("report error:", e)
 
-    await callback.message.answer(
-        f"🎉 Роль <b>{role}</b> закреплена!\n\n"
+    await message.answer(
+        f"🎉 Кодовое слово верное! Роль <b>{role}</b> закреплена!\n\n"
         f"👉 Переходите в наш флуд-чат: {FLOOD_URL}",
         parse_mode="HTML"
     )
     await state.clear()
-    await callback.answer()
 
 
 # Flask для Render
