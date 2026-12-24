@@ -23,7 +23,7 @@ BOT_TOKEN = "9035469671:AAGn0qvOZSIkuKCSl-ImGAKNZd7wkOdoAgk"
 CHANNEL_ID = -1003566622582
 REPORT_CHAT_ID = -1005892691224
 HELPER_CHAT_ID = -1005828034484
-LOG_CHAT_ID = -1005614551036   # <-- НОВЫЙ ID супергруппы логов
+LOG_CHAT_ID = -1005614551036
 
 RULES_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
 INFO_URL = "https://t.me/+3yz5MEvm9uxmNTBi"
@@ -72,10 +72,18 @@ TUNE_ROLES = ["поппи", "бокстен", "шримпо", "тудлс", "т�
 LORE_ROLES = ["денди", "дайл", "десса", "диода", "артур", "делайла", "деван",
               "остин", "сэм", "вероника", "шанон"]
 
-DISABLED_TEXT = f"🚧 <b>Бот на паузе</b>\n━━━━━━━━━━━━━━━━━━\n\nМы скоро вернёмся! 😉\n🔗 {INFO_URL}"
-BANNED_TEXT = ("🚫 <b>Вы заблокированы</b>\n━━━━━━━━━━━━━━━━━━\n\n"
-               "Вы больше не сможете использовать бота.\n"
-               "Вся переписка удалена, роль снята. 🥀")
+DISABLED_TEXT = (
+    "🎄❄️ <b>Бот на паузе</b> ❄️🎄\n"
+    "━━━━━━━━━━━━━━━━━━\n\n"
+    "🎁 Мы скоро вернёмся! 😉\n"
+    f"🔗 {INFO_URL}"
+)
+BANNED_TEXT = (
+    "🚫 <b>Вы заблокированы</b> 🚫\n"
+    "━━━━━━━━━━━━━━━━━━\n\n"
+    "❄️ Вы больше не сможете использовать бота.\n"
+    "Вся переписка удалена, роль снята. 🥀"
+)
 FAKE_TEXT = "😈 Извините, похоже что вас обломали."
 TEST_PAUSED_TEXT = "⏳ Тест-режим на паузе. Попробуйте позже."
 
@@ -125,7 +133,7 @@ async def log_to_group(text: str):
 
 async def log_bot_message(user_id: int, text: str):
     await log_to_group(
-        "📤 <b>Ответ бота</b>\n"
+        "🎄 <b>Ответ бота</b>\n"
         f"🆔 <code>{user_id}</code>\n"
         f"💬 {text}"
     )
@@ -575,9 +583,9 @@ def role_key(role: str) -> str:
 
 
 def greeting(uid: int, first_name: str) -> str:
-    if uid == CREATOR_ID: return "Привет, создатель! 👑"
-    if uid == FRIEND_ID: return "Привет, Джинджер! 🧡"
-    return f"Привет, {first_name}! 👋"
+    if uid == CREATOR_ID: return "Привет, создатель! 👑🎄"
+    if uid == FRIEND_ID: return "Привет, Аня! 🧡❄️"
+    return f"Привет, {first_name}! 👋🎁"
 
 
 def pick_random_free():
@@ -596,7 +604,7 @@ def log_action(text: str):
 
 def kb_rules():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📖 Прочитать правила", url=RULES_URL)],
+        [InlineKeyboardButton(text="🎄 Прочитать правила", url=RULES_URL)],
         [InlineKeyboardButton(text="❓ Помощь", callback_data="help")],
         [InlineKeyboardButton(text="📨 Связаться с админом", callback_data="contact_admin")],
         [InlineKeyboardButton(text="✅ Я прочитал(а), продолжить", callback_data="read_ok")]
@@ -730,7 +738,7 @@ async def cmd_start(message: Message, state: FSMContext):
         await message.answer(DISABLED_TEXT, parse_mode="HTML", disable_web_page_preview=True); return
 
     rows = [
-        [InlineKeyboardButton(text="📖 Прочитать правила", url=RULES_URL)],
+        [InlineKeyboardButton(text="🎄 Прочитать правила", url=RULES_URL)],
         [InlineKeyboardButton(text="❓ Помощь", callback_data="help")],
         [InlineKeyboardButton(text="📨 Связаться с админом", callback_data="contact_admin")],
         [InlineKeyboardButton(text="✅ Я прочитал(а), продолжить", callback_data="read_ok")],
@@ -739,10 +747,12 @@ async def cmd_start(message: Message, state: FSMContext):
         rows.append([InlineKeyboardButton(text="🛠 Админ-панель", callback_data="adm_open")])
 
     await message.answer(
-        "✨ <b>G&S Cookery</b>\n━━━━━━━━━━━━━━━━━━\n\n"
+        "🎄✨ <b>G&S Cookery</b> ✨🎄\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
         f"{greeting(user.id, user.first_name)}\n"
         "Ты попал в бота по флуду <b>G&S Cookery</b>.\n\n"
-        "📖 Сначала прочитай правила в канале,\nа затем нажми кнопку ниже 👇",
+        "❄️ Сначала прочитай правила в канале,\n"
+        "а затем нажми кнопку ниже 👇",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         parse_mode="HTML"
     )
@@ -752,10 +762,10 @@ async def cmd_start(message: Message, state: FSMContext):
 async def cb_help(callback: CallbackQuery):
     await callback.message.answer(
         "❓ <b>Помощь</b>\n━━━━━━━━━━━━━━━━━━\n\n"
-        "• Выбери роль кнопками или вручную\n"
-        "• Есть «Мне повезёт» — случайная роль\n"
-        "• Введи кодовое слово из INFO\n"
-        "• Получи ссылку на флуд\n\n"
+        "🎄 Выбери роль кнопками или вручную\n"
+        "🎁 Есть «Мне повезёт» — случайная роль\n"
+        "❄️ Введи кодовое слово из INFO\n"
+        "🔔 Получи ссылку на флуд\n\n"
         "👤 Создатель: @Sprout322",
         parse_mode="HTML", disable_web_page_preview=True
     )
@@ -777,7 +787,7 @@ async def cb_all_roles(callback: CallbackQuery):
         lines.append(f"<b>{cat}:</b>")
         for r in roles:
             lines.append(f"{'🔒' if r in occupied else '🟢'} {r}")
-    text = "👀 <b>Все роли</b>\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines)
+    text = "🎄 <b>Все роли</b>\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines)
     if len(text) > 4000: text = text[:4000] + "\n..."
     await callback.message.answer(text, parse_mode="HTML")
     await callback.answer()
@@ -814,14 +824,14 @@ async def read_ok(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id) and not await check_subscription(callback.from_user.id):
         await callback.message.answer(
             "❌ <b>Ты не подписан на INFO</b>\n━━━━━━━━━━━━━━━━━━\n\n"
-            f"Подпишись: {INFO_URL}\n\nПосле подписки нажми кнопку ещё раз 👇",
+            f"🎄 Подпишись: {INFO_URL}\n\nПосле подписки нажми кнопку ещё раз 👇",
             parse_mode="HTML", disable_web_page_preview=True
         ); await callback.answer(); return
     if db_get_user_role(callback.from_user.id) and not is_admin(callback.from_user.id) and not db_is_role_change_allowed(callback.from_user.id):
         await callback.answer("Роль уже выбрана. Сменить может только админ.", show_alert=True); return
     await callback.message.answer(
         "🎭 <b>Выбери категорию</b>\n━━━━━━━━━━━━━━━━━━\n\n"
-        "Выбери роль кнопками, «Мне повезёт» или вручную:",
+        "🎄 Выбери роль кнопками, «Мне повезёт» или вручную:",
         reply_markup=kb_role_categories(), parse_mode="HTML"
     )
     await callback.answer()
@@ -934,7 +944,7 @@ async def finalize_role(target_message: Message, state: FSMContext, user):
     try: await bot.send_message(REPORT_CHAT_ID, report, parse_mode="HTML")
     except Exception as e: print("report error:", e)
     msg_text = (
-        "🎉 <b>Роль закреплена!</b>\n━━━━━━━━━━━━━━━━━━\n\n"
+        "🎉 <b>Роль закреплена!</b> 🎄\n━━━━━━━━━━━━━━━━━━\n\n"
         f"Роль <b>{role}</b> закреплена за тобой!\n\n👉 Переходи в наш флуд-чат:\n{FLOOD_URL}"
     )
     sent = await target_message.answer(msg_text, parse_mode="HTML")
@@ -973,7 +983,7 @@ async def cb_contact_admin(callback: CallbackQuery, state: FSMContext):
             await callback.answer(f"⏳ Подожди ~{mins} мин.", show_alert=True); return
     msg = (
         "📨 <b>Обращение в поддержку</b>\n━━━━━━━━━━━━━━━━━━\n\n"
-        "Вы обратились в поддержку. На вашу просьбу отреагирует админ! Ожидайте…\n\n"
+        "🎄 Вы обратились в поддержку. На вашу просьбу отреагирует админ! Ожидайте…\n\n"
         "Напиши свой вопрос одним сообщением:"
     )
     await callback.message.answer(msg, parse_mode="HTML")
@@ -1221,7 +1231,7 @@ async def adm_open(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer(FAKE_TEXT, show_alert=True); return
     await callback.message.answer(
-        "🛠 <b>Админ-панель</b>\n━━━━━━━━━━━━━━━━━━\nВыбери действие:",
+        "🛠 <b>Админ-панель</b> 🎄\n━━━━━━━━━━━━━━━━━━\nВыбери действие:",
         reply_markup=kb_real_admin_for(callback.from_user.id), parse_mode="HTML"
     ); await callback.answer()
 
@@ -1237,7 +1247,7 @@ async def real_admin_password(message: Message, state: FSMContext):
     if message.text.strip() != REAL_ADMIN_PASSWORD:
         await message.answer("❌ Неверный пароль."); return
     await message.answer(
-        "🛠 <b>Админ-панель</b>\n━━━━━━━━━━━━━━━━━━\nВыбери действие:",
+        "🛠 <b>Админ-панель</b> 🎄\n━━━━━━━━━━━━━━━━━━\nВыбери действие:",
         reply_markup=kb_real_admin_for(message.from_user.id), parse_mode="HTML"
     )
 
@@ -1929,7 +1939,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def index():
-    return "Bot is running"
+    return "Bot is running 🎄"
 
 
 def run_flask():
